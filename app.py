@@ -12,6 +12,9 @@ from core import (connect, daily_scores, score_inputs, mute, unmute, muted_rows,
                   boot_label, bar_index, label_step, day_label, score_tooltip, kernel_report, kernel_boots, list_events, PAGE, app_trends, trend_line,
                   score_rgb, step_index, chart_summary, category_counts, chart_header, usual_events, USUAL_DAYS, explain_text)
 
+VERSION = "0.1.0"
+REPO = "https://github.com/outusuke/relmon"
+
 # sidebar sections: event filters, read-only insights, and the mute list
 GROUPS = {"all": "Events", "apps": "Insights", "muted": "Manage"}
 LABEL_H = 16   # px reserved under the bars for day labels
@@ -380,8 +383,17 @@ class Window(Adw.ApplicationWindow):
             row = Adw.SwitchRow(title=title, subtitle=desc); row.desc = desc
             row.connect("notify::active", self.on_setup, fn)
             setattr(self, attr, row); lb.append(row)
+        about = Adw.ActionRow(title="About Reliability Monitor", activatable=True)
         pop = Gtk.Popover(child=lb); pop.connect("show", self.sync_setup)
+        about.connect("activated", lambda _: (pop.popdown(), self.show_about()))
+        lb.append(about)
         return named(Gtk.MenuButton(icon_name="open-menu-symbolic", tooltip_text="Setup", popover=pop), "Setup")
+
+    def show_about(self):
+        Adw.AboutDialog(
+            application_icon="utilities-system-monitor", application_name="Reliability Monitor", version=VERSION,
+            developer_name="outusuke", developers=["outusuke"], website=REPO, issue_url=REPO + "/issues",
+            license_type=Gtk.License.GPL_3_0).present(self)
 
     def sync_setup(self, *_):
         self._syncing = True
