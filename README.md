@@ -8,6 +8,10 @@ Works on any systemd distribution. No distro-specific code.
 
 ![relmon window](docs/screenshot.png)
 
+![Event details: plain-words summary and the journal around a crash](docs/details.png)
+
+*Screenshots use sample data.*
+
 ## Features
 - Daily score chart with legend and summary, per-category and per-day filtering (with a visible day banner), search with "show more", live counts per category
 - Undo toast when hiding an event; shortcuts: Ctrl+F filter, F5 / Ctrl+R refresh

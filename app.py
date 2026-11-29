@@ -100,7 +100,7 @@ class Window(Adw.ApplicationWindow):
                                          tooltip_text="Copy for bug report (Markdown)", sensitive=False),
                               "Copy for bug report (Markdown)")
         self.copy_btn.connect("clicked", self.copy_report)
-        self.copy_cmd = named(Gtk.Button(icon_name="utilities-terminal-symbolic", css_classes=["flat"],
+        self.copy_cmd = named(Gtk.Button(icon_name="system-run-symbolic", css_classes=["flat"],
                                          tooltip_text="Copy journalctl command"), "Copy journalctl command")
         self.copy_cmd.connect("clicked", self.copy_command)
         self.title = Adw.WindowTitle()
@@ -453,11 +453,11 @@ class Window(Adw.ApplicationWindow):
         Gdk.Display.get_default().get_clipboard().set(
             collector.journalctl_command(ts, d["boot_id"], win, self.f_err.get_active()))
         btn.set_icon_name("object-select-symbolic")
-        GLib.timeout_add(1500, lambda: btn.set_icon_name("utilities-terminal-symbolic") and False)
+        GLib.timeout_add(1500, lambda: btn.set_icon_name("system-run-symbolic") and False)
 
     @staticmethod
     def row_button(tip, cb):
-        b = Gtk.Button(icon_name="action-unavailable-symbolic" if tip.startswith("Hide") else "edit-undo-symbolic",
+        b = Gtk.Button(icon_name="view-conceal-symbolic" if tip.startswith("Hide") else "view-reveal-symbolic",
                        tooltip_text=tip, valign=Gtk.Align.CENTER, css_classes=["flat"])
         b.connect("clicked", cb)
         return named(b, tip)
