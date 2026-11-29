@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import json
 from types import SimpleNamespace as R
-from collector import parse_catalog, catalog_text, unit_docs, signal_text, event_entry, systemd_facts
+from collector import parse_catalog, catalog_text, unit_info, unit_line, coredump_lines, signal_text, event_entry, systemd_facts
 
 CAT = """-- be02cf6855d2428ba40df7e9d022f03d
 Subject: A start job for unit @UNIT@ has failed
@@ -31,7 +31,7 @@ OTHER = {"__REALTIME_TIMESTAMP": "1700000000250000", "MESSAGE": "something else"
 OLDER = dict(ENTRY, __REALTIME_TIMESTAMP="1700000000000000")
 
 
-def fake(calls=None, entries=(OLDER, OTHER, ENTRY), docs="Documentation=man:foo(8) https://foo.example/\n", cat=CAT, rc=0):
+def fake(calls=None, entries=(OLDER, OTHER, ENTRY), docs="LoadState=loaded\nActiveState=failed\nResult=exit-code\nExecMainStatus=1\nNRestarts=3\nDocumentation=man:foo(8) https://foo.example/\n", cat=CAT, rc=0):
     def run(args, **kw):
         if calls is not None: calls.append(args)
         if args[0] == "journalctl" and "--dump-catalog" in args:
@@ -50,8 +50,9 @@ d = dict(category="service", source="systemd", message=MSG, unit="init.scope", b
 calls = []
 out = systemd_facts(d, TS, fake(calls))
 assert out[0] == "A start job for unit foo.service has failed" and "job result is failed" in out[1]
-assert out[2:] == ["Result: failed", "Exit: exited, status 1", "Documentation: man:systemd.service(5) man:foo(8) https://foo.example/"]
-assert ["systemctl", "show", "foo.service", "--property=Documentation"] == [a for a in calls if a[0] == "systemctl"][0]   # UNIT field, not init.scope
+assert out[2:] == ["Result: failed", "Exit: exited, status 1", "Unit foo.service now failed: result exit-code, exit status 1, restarted 3 times",
+                   "Documentation: man:systemd.service(5) man:foo(8) https://foo.example/"]
+assert [a for a in calls if a[0] == "systemctl"][0][:3] == ["systemctl", "show", "foo.service"]   # UNIT field, not init.scope
 
 bad = dict(ENTRY, MESSAGE_ID="--help")                                          # journal fields are writable by any local app
 calls = []
@@ -60,13 +61,39 @@ assert not any("--dump-catalog" in a for a in calls)
 
 crash = dict(category="crash", source="firefox", message="/usr/bin/firefox crashed (signal 11)", unit=None, boot_id="b",
              raw={"sig": 11, "exe": "/usr/bin/firefox"})
-assert systemd_facts(crash, TS, fake(entries=[], docs="Documentation=\n")) == ["Signal: SIGSEGV (11): Segmentation fault"]
+assert systemd_facts(crash, TS, fake(entries=[], docs="LoadState=loaded\nDocumentation=\n")) == ["Signal: SIGSEGV (11): Segmentation fault"]
 
 quiet = dict(category="error", source="app", message="oops", unit=None, boot_id=None, raw={})
-assert systemd_facts(quiet, TS, fake(entries=[], docs="Documentation=\n")) == []
+assert systemd_facts(quiet, TS, fake(entries=[], docs="LoadState=loaded\nDocumentation=\n")) == []
 assert systemd_facts(quiet, TS, lambda *a, **k: (_ for _ in ()).throw(OSError())) == []
 
-assert unit_docs("foo.service", fake(docs="Documentation=man:a(1) man:b(2)\n")) == ["man:a(1)", "man:b(2)"]
-assert unit_docs("foo.service", fake(docs="Documentation=\n")) == []
+assert unit_info("foo.service", fake(docs="LoadState=loaded\nDocumentation=man:a(1) man:b(2)\n"))["Documentation"] == "man:a(1) man:b(2)"
+assert unit_info("foo.service", fake(docs="LoadState=not-found\nDocumentation=\n")) == {}                  # unknown unit
+assert unit_line("u", {"ActiveState": "active", "Result": "success", "NRestarts": "0"}) == ""
+assert unit_line("u", {"ActiveState": "active", "NRestarts": "2"}) == "Unit u now active: restarted 2 times"
+
+INFO = """           PID: 4242 (firefox)
+        Signal: 11 (SEGV)
+  Command Line: /usr/bin/firefox --new-window
+    Executable: /usr/bin/firefox
+       Storage: /var/lib/systemd/coredump/core.firefox.zst (present)
+       Message: Process 4242 (firefox) of user 1000 dumped core.
+
+                Stack trace of thread 4242:
+                #0  0x00007f1 raise (libc.so.6 + 0x1)
+                #1  0x00007f2 abort (libc.so.6 + 0x2)
+"""
+assert coredump_lines(INFO) == ["Command Line: /usr/bin/firefox --new-window",
+                                "Storage: /var/lib/systemd/coredump/core.firefox.zst (present)", "Stack (top):",
+                                "  #0  0x00007f1 raise (libc.so.6 + 0x1)", "  #1  0x00007f2 abort (libc.so.6 + 0x2)"]
+assert coredump_lines("nothing useful") == []
+cd_calls = []
+def run_cd(args, **kw):
+    cd_calls.append(args)
+    return R(stdout=INFO, returncode=0) if args[0] == "coredumpctl" else fake(entries=[], docs="LoadState=loaded\n")(args, **kw)
+crash["raw"] = dict(crash["raw"], pid=4242)
+out = systemd_facts(crash, TS, run_cd)
+assert out[0].startswith("Signal: SIGSEGV") and out[1].startswith("Command Line:") and out[-1].endswith("+ 0x2)")
+assert cd_calls[-1][:3] == ["coredumpctl", "info", "--no-pager"] and cd_calls[-1][-1] == "4242"
 assert catalog_text("x", fake(rc=1)) == "" and catalog_text("x", fake()) == CAT
 print("systemd facts ok")

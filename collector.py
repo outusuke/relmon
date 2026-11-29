@@ -3,7 +3,7 @@
 import argparse, fcntl, hashlib, json, os, platform, re, shlex, signal, subprocess, sys, threading, time
 from collections import namedtuple
 from datetime import datetime
-import integration
+import crashdb, integration
 from core import report, connect, fingerprint, prune, retention_cutoff, new_alerts, classify, parse_failed, DB_PATH, RETENTION_DAYS, NUM_RE
 
 TARGETS = ("timer", "menu", "all")
@@ -133,18 +133,54 @@ def catalog_text(mid, run=subprocess.run):
     return r.stdout if r.returncode == 0 else ""
 
 
-def unit_docs(unit, run=subprocess.run):
-    """Documentation= entries (man:foo(8), URLs) of a system or user unit."""
+UNIT_PROPS = ("LoadState", "ActiveState", "Result", "ExecMainStatus", "NRestarts", "Documentation")
+
+
+def unit_info(unit, run=subprocess.run):
+    """systemctl show properties of a loaded system or user unit, {} if there is none."""
     for scope in ([], ["--user"]):
         try:
-            out = run(["systemctl", *scope, "show", unit, "--property=Documentation"],
+            out = run(["systemctl", *scope, "show", unit, "--property=" + ",".join(UNIT_PROPS)],
                       capture_output=True, text=True, timeout=10).stdout
         except (OSError, subprocess.TimeoutExpired):
             continue
-        for line in (out or "").splitlines():
-            if line.startswith("Documentation=") and line[14:].strip():
-                return line[14:].split()
-    return []
+        props = dict(l.split("=", 1) for l in (out or "").splitlines() if "=" in l)
+        if props.get("LoadState") == "loaded":
+            return props
+    return {}
+
+
+def unit_line(unit, p):
+    """Current state of a unit and how it last ended, or '' when there is nothing worth saying."""
+    bits = []
+    if p.get("Result") not in (None, "", "success"):
+        bits.append(f"result {p['Result']}")
+        if p.get("ExecMainStatus") not in (None, "", "0"):
+            bits.append(f"exit status {p['ExecMainStatus']}")
+    if p.get("NRestarts") not in (None, "", "0"):
+        bits.append(f"restarted {p['NRestarts']} times")
+    return f"Unit {unit} now {p.get('ActiveState', '?')}: " + ", ".join(bits) if bits else ""
+
+
+def coredump_lines(text):
+    """Command line, package, storage and the top stack frames from `coredumpctl info` output."""
+    out, frames = [], []
+    for line in text.splitlines():
+        if m := re.match(r"\s*(Command Line|Package|Storage):\s*(.+)", line):
+            out.append(f"{m.group(1)}: {m.group(2).strip()}")
+        elif re.match(r"\s*#\d+ ", line) and len(frames) < 6:
+            frames.append("  " + line.strip())
+    return out + (["Stack (top):"] + frames if frames else [])
+
+
+def coredump_info(pid, ts, run=subprocess.run):
+    stamp = lambda t: datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        r = run(["coredumpctl", "info", "--no-pager", "--since", stamp(ts - 60), "--until", stamp(ts + 60), str(int(pid))],
+                capture_output=True, text=True, timeout=20)
+    except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
+        return []
+    return coredump_lines(r.stdout or "") if r.returncode == 0 else []
 
 
 def signal_text(sig):
@@ -187,15 +223,22 @@ def systemd_facts(d, ts, run=subprocess.run):
         out.append(f"Result: {res}")
     if code := ", ".join(x for x in (e.get("EXIT_CODE"), e.get("EXIT_STATUS") and f"status {e['EXIT_STATUS']}") if x):
         out.append(f"Exit: {code}")
-    if sig := signal_text((d.get("raw") or {}).get("sig")):
+    raw = d.get("raw") or {}
+    if sig := signal_text(raw.get("sig")):
         out.append(f"Signal: {sig}")
+    if d.get("category") == "crash":
+        out += coredump_info(raw.get("pid"), ts, run) + crashdb.crash_reports(raw.get("exe"), ts)
     units = []
     for u in [e.get("UNIT"), e.get("USER_UNIT"), d.get("unit")] + UNIT_RE.findall(msg):
         if u and not u.startswith("-") and u not in GENERIC_UNITS and u not in units:
             units.append(u)
     for u in units[:3]:
-        if found := unit_docs(u, run):
+        p = unit_info(u, run)
+        if line := unit_line(u, p):
+            out.append(line)
+        if found := p.get("Documentation", "").split():
             docs += [x for x in found if x not in docs]
+        if line or found:
             break
     if docs:
         out.append("Documentation: " + " ".join(docs))

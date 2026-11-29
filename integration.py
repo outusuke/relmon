@@ -6,7 +6,7 @@ import os, shutil, subprocess, sys
 UNIT = "relmon-collector"
 DESKTOP = "io.github.outusuke.RelMon.desktop"
 HERE = os.path.dirname(os.path.abspath(__file__))
-FILES = ("app.py", "collector.py", "core.py", "integration.py")   # what the installed copy needs
+FILES = ("app.py", "collector.py", "core.py", "crashdb.py", "integration.py")   # what the installed copy needs
 
 TIMER = """[Unit]
 Description=Run the Reliability Monitor collector periodically
