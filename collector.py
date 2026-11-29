@@ -41,14 +41,8 @@ def context_args(ts, boot=None, window=30, limit=5000):   # safety cap; window_s
 
 def format_entry(e):
     """Journal JSON entry -> (timestamp, priority 0..7, display line, unit, pid)."""
-    m = e.get("MESSAGE")
-    if isinstance(m, list):  # journald encodes binary messages as byte arrays
-        try:
-            m = bytes(m).decode("utf-8", "replace")
-        except (TypeError, ValueError):
-            m = str(m)
-    m = ANSI_RE.sub("", "" if m is None else str(m)).rstrip()
-    ts = int(e.get("__REALTIME_TIMESTAMP", 0)) / 1e6
+    m = ANSI_RE.sub("", _text(e.get("MESSAGE"))).rstrip()
+    ts = _ts(e) or 0.0
     src = e.get("SYSLOG_IDENTIFIER") or e.get("_COMM") or "?"
     pid = e.get("_PID")
     try:
@@ -167,10 +161,32 @@ def from_container(e):
     return bool(e.get("CONTAINER_NAME") or e.get("CONTAINER_ID"))
 
 
+def _text(m):
+    # journald sends binary messages as byte arrays
+    if isinstance(m, list):
+        try:
+            return bytes(m).decode("utf-8", "replace")
+        except (TypeError, ValueError):
+            return str(m)
+    return "" if m is None else m if isinstance(m, str) else str(m)
+
+
 def _src_msg(e):
-    msg = e.get("MESSAGE")
-    msg = msg if isinstance(msg, str) else str(msg)
-    return e.get("SYSLOG_IDENTIFIER") or e.get("_COMM") or e.get("_SYSTEMD_UNIT") or "unknown", msg
+    return e.get("SYSLOG_IDENTIFIER") or e.get("_COMM") or e.get("_SYSTEMD_UNIT") or "unknown", _text(e.get("MESSAGE"))
+
+
+def _ts(e):
+    try:
+        return int(e["__REALTIME_TIMESTAMP"]) / 1e6
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _prio(e, default=3):
+    try:
+        return max(0, min(7, int(e.get("PRIORITY", default))))
+    except (TypeError, ValueError):
+        return default
 
 
 def purge_containers(db):
@@ -189,9 +205,12 @@ def purge_containers(db):
             continue
         if not from_container(e):
             continue
+        ts = _ts(e)
+        if ts is None:
+            continue
         src, msg = _src_msg(e)
         db.execute("DELETE FROM events WHERE ts=? AND fingerprint=? AND boot_id=?",
-                   (int(e["__REALTIME_TIMESTAMP"]) / 1e6, fingerprint(src, msg), e.get("_BOOT_ID") or ""))
+                   (ts, fingerprint(src, msg), e.get("_BOOT_ID") or ""))
     db.execute("INSERT OR REPLACE INTO meta VALUES('purged_containers','1')")
 
 
@@ -200,7 +219,7 @@ def collect_journal(db):
     cur = db.execute("SELECT v FROM meta WHERE k='cursor'").fetchone()
     out = _journal(["--after-cursor", cur[0]]) if cur else None
     if out is None:  # first run, or saved cursor is gone (journal rotated); duplicates are ignored by UNIQUE
-        out = _journal(["--since", "30 days ago"])
+        out = _journal(["--since", f"{RETENTION_DAYS} days ago"])
     if out is None:
         return
     last = None
@@ -212,11 +231,14 @@ def collect_journal(db):
         if from_container(e):
             last = e.get("__CURSOR", last)   # still move the cursor past it
             continue
+        last = e.get("__CURSOR", last)
+        ts = _ts(e)
+        if ts is None:
+            continue
         src, msg = _src_msg(e)
         cat = classify(msg, e.get("_TRANSPORT"), "UNIT_RESULT" in e or "JOB_RESULT" in e)
-        _add(db, int(e["__REALTIME_TIMESTAMP"]) / 1e6, cat, int(e.get("PRIORITY", 3)),
-             src, msg, e.get("_BOOT_ID"), {k: v for k, v in e.items() if k.startswith(("_SYSTEMD", "_PID", "UNIT"))})
-        last = e.get("__CURSOR", last)
+        _add(db, ts, cat, _prio(e), src, msg, e.get("_BOOT_ID"),
+             {k: v for k, v in e.items() if k.startswith(("_SYSTEMD", "_PID", "UNIT"))})
     if last:
         db.execute("INSERT OR REPLACE INTO meta VALUES('cursor',?)", (last,))
 
@@ -229,11 +251,15 @@ def collect_coredumps(db):
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return
     cut = retention_cutoff()
-    for c in items:
-        if c["time"] / 1e6 < cut:
+    for c in items if isinstance(items, list) else []:
+        try:
+            t = c["time"] / 1e6
+        except (KeyError, TypeError):
+            continue
+        if t < cut:
             continue   # older than we keep; skipping avoids re-adding what prune() removes
         exe = c.get("exe") or "unknown"
-        _add(db, c["time"] / 1e6, "crash", 2, os.path.basename(exe),
+        _add(db, t, "crash", 2, os.path.basename(exe),
              f"{exe} crashed (signal {c.get('sig')})", None, c)
 
 
@@ -340,10 +366,17 @@ def run_once(db, lock_path=LOCK_PATH, notify=False):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             return False
+        failed = None
         for step in (collect_boots, collect_journal, collect_coredumps, collect_failed, prune_old,
                      lambda d: notify_new(d, send_desktop if notify else None)):
-            step(db)
+            try:
+                step(db)
+            except Exception as e:   # a locked db shouldn't stop the other sources
+                getattr(db, "rollback", lambda: None)()
+                failed = failed or e
             db.commit()   # keep write transactions short
+        if failed:
+            raise failed
     return True
 
 
@@ -375,6 +408,12 @@ if __name__ == "__main__":
     run_once(db, notify=True)   # timer / command line: notify; the app window does not
     if "--debug" in sys.argv:
         debug(db)
-    while "--follow" in sys.argv:
-        time.sleep(60)
-        run_once(db, notify=True)
+    try:
+        while "--follow" in sys.argv:
+            time.sleep(60)
+            try:
+                run_once(db, notify=True)
+            except Exception as e:
+                print(f"collector: {e}", file=sys.stderr)
+    except KeyboardInterrupt:
+        pass
