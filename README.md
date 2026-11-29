@@ -12,6 +12,8 @@ Works on any systemd distribution. No distro-specific code.
 - Daily score chart with legend and summary, per-category and per-day filtering (with a visible day banner), search with "show more", live counts per category
 - Undo toast when hiding an event; shortcuts: Ctrl+F filter, F5 / Ctrl+R refresh
 - Journal context (±30 s) for each event, copy as a Markdown bug report
+- Repeated log lines folded into one with a count, jump to the first warning
+- What systemd itself knows about an event: message catalog text, result and exit status, crash signal, man pages
 - Mute noisy events, per-app crash trends, per-kernel score comparison
 - Desktop notifications for new panics and crashes (background timer)
 - Headless text/Markdown report, light and dark themes, keyboard and screen-reader support

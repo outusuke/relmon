@@ -104,12 +104,20 @@ class Window(Adw.ApplicationWindow):
         btns = Gtk.Box(halign=Gtk.Align.END, valign=Gtk.Align.START)
         btns.append(self.copy_btn); btns.append(close)
         top = Gtk.Overlay(child=self.meta); top.add_overlay(btns)
+        self.facts_text = Gtk.Label(xalign=0, wrap=True, selectable=True, css_classes=["caption"],
+                                    margin_start=12, margin_end=12, margin_top=4, margin_bottom=4)
+        self.facts = Gtk.ScrolledWindow(child=self.facts_text, visible=False, propagate_natural_height=True, max_content_height=110,
+                                        hscrollbar_policy=Gtk.PolicyType.NEVER,
+                                        tooltip_text="What systemd itself knows about this event")
+        self.warn_mark = None
         self.cur = None   # (detail dict, ts, journal lines or None) of the open event
         self.detail = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, visible=False)
         fbar = Gtk.Box(spacing=6, margin_start=12, margin_end=12, margin_top=4, margin_bottom=4)
         self.f_err = Gtk.ToggleButton(label="Warnings and errors", tooltip_text="Hide info and debug lines")
         self.f_unit = Gtk.ToggleButton(label="Related lines", tooltip_text="Only lines that mention the event's service or process")
         self.f_wrap = Gtk.ToggleButton(label="Wrap lines")
+        self.f_jump = Gtk.Button(label="First warning", tooltip_text="Scroll to the first warning or error in the log", sensitive=False)
+        self.f_jump.connect("clicked", self.jump_warning)
         self.log_info = Gtk.Label(css_classes=["dim-label"], hexpand=True, xalign=1)
         self.f_win = named(Gtk.DropDown(model=Gtk.StringList.new(["±10 s", "±30 s", "±2 min"]), selected=1,
                                         tooltip_text="Journal time window around the event"), "Journal time window")
@@ -120,8 +128,9 @@ class Window(Adw.ApplicationWindow):
         fbar.append(self.f_win)
         for b in (self.f_err, self.f_unit, self.f_wrap):
             b.connect("toggled", lambda _: self.render_log()); fbar.append(b)
-        fbar.append(self.log_info); fbar.append(self.copy_cmd)
+        fbar.append(self.f_jump); fbar.append(self.log_info); fbar.append(self.copy_cmd)
         self.detail.append(top)
+        self.detail.append(self.facts)
         self.detail.append(fbar)
         self.detail.append(Gtk.ScrolledWindow(child=self.log, vexpand=True, min_content_height=160))
         self.paned = paned = Gtk.Paned(orientation=Gtk.Orientation.VERTICAL, vexpand=True, resize_end_child=True,
@@ -326,6 +335,16 @@ class Window(Adw.ApplicationWindow):
         if not self.detail.get_visible(): GLib.idle_add(self.split_half)
         self.detail.set_visible(True)
         self.sel = (fp, ts); self.load_log()
+        self.facts.set_visible(False); self.load_facts(fp, ts, d)
+
+    def load_facts(self, fp, ts, d):
+        def work():
+            GLib.idle_add(self.show_facts, (fp, ts), collector.systemd_facts(d, ts))
+        threading.Thread(target=work, daemon=True).start()
+
+    def show_facts(self, key, lines):
+        if not lines or not self.sel or self.sel[:2] != key: return
+        self.facts_text.set_text("From systemd:\n" + "\n".join(lines)); self.facts.set_visible(True)
 
     def split_half(self):
         """When the details open, give the event list half the height (it was squeezed to a couple of rows)."""
@@ -337,6 +356,7 @@ class Window(Adw.ApplicationWindow):
         d, ts = self.cur[0], self.cur[1]
         win = WINDOWS[self.f_win.get_selected()]
         self.cur = (d, ts, None, win); self.copy_btn.set_sensitive(False)
+        self.f_jump.set_sensitive(False)
         self.log.get_buffer().set_text("Loading journal lines..."); self.log_info.set_text("")
         self.sel = key = (self.sel[0], ts, win)
         def work():
@@ -357,10 +377,13 @@ class Window(Adw.ApplicationWindow):
         same = self.f_unit.get_active()
         terms, pid = collector.related_terms(d) if same else ((), None)
         kept = collector.filter_lines(lines, self.f_err.get_active(), terms, pid)
-        self.log_info.set_text(f"{len(kept)} of {len(lines)} lines")
+        rows = collector.collapse(kept)
+        self.log_info.set_text(f"{len(kept)} of {len(lines)} lines" + (f", {len(rows)} after folding repeats" if len(rows) < len(kept) else ""))
         self.log.set_wrap_mode(Gtk.WrapMode.WORD_CHAR if self.f_wrap.get_active() else Gtk.WrapMode.NONE)
         buf = self.log.get_buffer(); buf.set_text(""); mark = None
-        for l in collector.collapse(kept):
+        if self.warn_mark: buf.delete_mark(self.warn_mark)
+        warn = collector.first_warning(rows); self.warn_mark = None
+        for i, l in enumerate(rows):
             start = buf.get_end_iter().get_offset()
             buf.insert(buf.get_end_iter(), collector.display_line(l) + "\n")
             tags = ["err" if l.prio <= 3 else "warn" if l.prio == 4 else "dim" if l.prio >= 7 else None,
@@ -368,8 +391,13 @@ class Window(Adw.ApplicationWindow):
             for tag in filter(None, tags):
                 buf.apply_tag_by_name(tag, buf.get_iter_at_offset(start), buf.get_end_iter())
             if l.hit and mark is None: mark = buf.create_mark(None, buf.get_iter_at_offset(start), True)
+            if i == warn: self.warn_mark = buf.create_mark(None, buf.get_iter_at_offset(start), True)
+        self.f_jump.set_sensitive(self.warn_mark is not None)
         if mark:  # scroll to the event once the text has been laid out
             GLib.idle_add(lambda: self.log.scroll_to_mark(mark, 0.0, True, 0.0, 0.3) and False)
+
+    def jump_warning(self, _):
+        if self.warn_mark: self.log.scroll_to_mark(self.warn_mark, 0.0, True, 0.0, 0.3)
 
     def setup_menu(self):
         """Header-bar popover with switches for background collection and the app-menu entry."""

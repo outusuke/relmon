@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Reads journal errors + coredumps into SQLite. Run: python collector.py [--follow]"""
-import argparse, fcntl, hashlib, json, os, platform, re, shlex, subprocess, sys, threading, time
+import argparse, fcntl, hashlib, json, os, platform, re, shlex, signal, subprocess, sys, threading, time
 from collections import namedtuple
 from datetime import datetime
 import integration
-from core import report, connect, fingerprint, prune, retention_cutoff, new_alerts, classify, parse_failed, DB_PATH, RETENTION_DAYS
+from core import report, connect, fingerprint, prune, retention_cutoff, new_alerts, classify, parse_failed, DB_PATH, RETENTION_DAYS, NUM_RE
 
 TARGETS = ("timer", "menu", "all")
 LOCK_PATH = os.path.join(os.path.dirname(DB_PATH), "collect.lock")
@@ -45,6 +45,7 @@ GENERIC_UNITS = {"init.scope", "system.slice", "user.slice", "-.slice"}   # name
 GENERIC_SOURCES = {"systemd", "kernel", "audit", "unknown", "?"}           # every line of these would match
 UNIT_RE = re.compile(r"[\w@:\\.-]+?\.(?:service|socket|timer|mount|automount|path|swap|target|device)\b")
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")   # terminal colour codes some apps log
+ID128_RE = re.compile(r"[0-9a-f]{32}")
 MAX_ROWS, MAX_COLS = 6, 300   # fold longer messages / cut longer lines in the log view (the event itself is never cut)
 STAMP_W = 13   # width of "HH:MM:SS.mmm " at the start of a display line
 LogLine = namedtuple("LogLine", "prio text hit rel unit pid body n")   # rel = seconds from the event, n = repeat count
@@ -111,6 +112,96 @@ def context_lines(ts, boot=None, window=30):
     return lines or None, (None if lines else "No journal lines in this window (the journal may have rotated).")
 
 
+def parse_catalog(text, fields):
+    """(subject, docs, body) from `journalctl --dump-catalog ID` output, @FIELD@ filled in from the entry's fields. None if empty."""
+    head, _, body = text.partition("\n\n")
+    fill = lambda t: re.sub(r"@(\w+)@", lambda m: fields.get(m.group(1)) or "?", t)
+    subject, docs = None, []
+    for line in head.splitlines():
+        if m := re.match(r"Subject(?:\[[^\]]*\])?:\s*(.*)", line):
+            subject = fill(m.group(1))
+        elif line.startswith("Documentation:"):
+            docs = line.split(":", 1)[1].split()
+    return (subject, docs, fill(body.strip())) if subject else None
+
+
+def catalog_text(mid, run=subprocess.run):
+    try:
+        r = run(["journalctl", "--no-pager", "--dump-catalog", mid], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return r.stdout if r.returncode == 0 else ""
+
+
+def unit_docs(unit, run=subprocess.run):
+    """Documentation= entries (man:foo(8), URLs) of a system or user unit."""
+    for scope in ([], ["--user"]):
+        try:
+            out = run(["systemctl", *scope, "show", unit, "--property=Documentation"],
+                      capture_output=True, text=True, timeout=10).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        for line in (out or "").splitlines():
+            if line.startswith("Documentation=") and line[14:].strip():
+                return line[14:].split()
+    return []
+
+
+def signal_text(sig):
+    """'SIGSEGV (11): Segmentation fault' from the signal number coredumpctl reports, else None."""
+    try:
+        s = signal.Signals(int(sig))
+    except (TypeError, ValueError):
+        return None
+    return f"{s.name} ({s.value}): {signal.strsignal(s)}"
+
+
+def event_entry(ts, boot, message, run=subprocess.run):
+    """All fields of the journal entry an event was read from (same time and text), or None."""
+    try:
+        r = run(context_args(ts, boot, 1), capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    for raw in (r.stdout or "").splitlines():
+        try:
+            e = json.loads(raw)
+        except ValueError:
+            continue
+        t = _ts(e)
+        if t is not None and abs(t - ts) < 0.0005 and _text(e.get("MESSAGE")) == message:
+            return {k: _text(v) for k, v in e.items()}
+    return None
+
+
+def systemd_facts(d, ts, run=subprocess.run):
+    """What systemd itself says about an event, as display lines: catalog text, result, exit status, crash signal and
+    the man pages of the unit. d is an event_detail() dict."""
+    msg = d.get("message") or ""
+    e = event_entry(ts, d.get("boot_id"), msg, run) or {}
+    out, docs = [], []
+    mid = e.get("MESSAGE_ID", "")
+    if ID128_RE.fullmatch(mid) and (cat := parse_catalog(catalog_text(mid, run), e)):
+        subject, docs, body = cat
+        out += [subject] + ([body] if body else [])
+    if res := e.get("UNIT_RESULT") or e.get("JOB_RESULT"):
+        out.append(f"Result: {res}")
+    if code := ", ".join(x for x in (e.get("EXIT_CODE"), e.get("EXIT_STATUS") and f"status {e['EXIT_STATUS']}") if x):
+        out.append(f"Exit: {code}")
+    if sig := signal_text((d.get("raw") or {}).get("sig")):
+        out.append(f"Signal: {sig}")
+    units = []
+    for u in [e.get("UNIT"), e.get("USER_UNIT"), d.get("unit")] + UNIT_RE.findall(msg):
+        if u and not u.startswith("-") and u not in GENERIC_UNITS and u not in units:
+            units.append(u)
+    for u in units[:3]:
+        if found := unit_docs(u, run):
+            docs += [x for x in found if x not in docs]
+            break
+    if docs:
+        out.append("Documentation: " + " ".join(docs))
+    return out
+
+
 def related_terms(d):
     """What ties journal lines to an event dict: (name stems, pid). Units named in the message count too
     ("Failed to start foo.service" -> "foo"). PID 1 (systemd) and generic sources are ignored: they match everything."""
@@ -138,16 +229,25 @@ def filter_lines(lines, errors_only=False, terms=(), pid=None):
     return out
 
 
+def _shape(body):
+    return NUM_RE.sub("#", body.lower())
+
+
 def collapse(lines):
-    """Merge consecutive identical lines into one with a repeat count; the event line is never merged."""
+    """Merge consecutive lines that differ only in numbers into one with a repeat count; the event line is never merged."""
     out = []
     for l in lines:
         p = out[-1] if out else None
-        if p and not l.hit and not p.hit and (p.prio, p.body) == (l.prio, l.body):
-            out[-1] = p._replace(n=p.n + 1)
+        if p and not l.hit and not p.hit and (p.prio, _shape(p.body)) == (l.prio, _shape(l.body)):
+            out[-1] = p._replace(n=p.n + l.n)
         else:
             out.append(l)
     return out
+
+
+def first_warning(lines):
+    """Index of the first warning or error in lines, or None."""
+    return next((i for i, l in enumerate(lines) if l.prio <= 4), None)
 
 
 def one_line(text, limit=200):

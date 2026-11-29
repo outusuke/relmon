@@ -41,6 +41,7 @@ PATTERNS = [
                 r"thermal throttl|thermal.*(critical|trip)|cpu clock throttled|overheat"),
 ]
 _PATTERNS = [(k, re.compile(p)) for k, p in PATTERNS]
+NUM_RE = re.compile(r"0x[0-9a-f]+|\d+")
 # Most one category can take off a single day. Open-ended categories (every new source or unit adds its own
 # penalty) would otherwise drive a day to the floor on their own. Panics, crashes and unclean shutdowns stay uncapped.
 CATEGORY_CAP = {"error": 2.0, "service": 4.0, "kernel": 4.0}
@@ -126,7 +127,7 @@ def prune(db, days=RETENTION_DAYS, now=None):
 
 
 def fingerprint(source, message):
-    norm = re.sub(r"0x[0-9a-f]+|\d+", "#", (message or "").lower())
+    norm = NUM_RE.sub("#", (message or "").lower())
     return hashlib.sha1(f"{source}|{norm}".encode()).hexdigest()[:16]
 
 
@@ -297,7 +298,7 @@ def event_detail(db, fp, ts):
     else:  # coredump events carry no boot id: find the boot whose time range contains the event
         b = db.execute("SELECT boot_id, first_ts, kernel FROM boots WHERE first_ts<=? AND last_ts>=? "
                        "ORDER BY first_ts DESC LIMIT 1", (ts + 60, ts - 60)).fetchone()
-    return dict(category=cat, source=src, message=msg, unit=unit, pid=str(pid) if pid else None,
+    return dict(category=cat, source=src, message=msg, unit=unit, pid=str(pid) if pid else None, raw=raw,
                 boot_id=b[0] if b else boot, boot_start=b[1] if b else None, kernel=b[2] if b else None)
 
 
