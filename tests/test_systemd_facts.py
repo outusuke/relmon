@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import json
 from types import SimpleNamespace as R
+import collector
+collector.crashdb.crash_reports = lambda exe, ts: []   # keep the real /var/crash and ABRT dirs out of the test
 from collector import parse_catalog, catalog_text, unit_info, unit_line, coredump_lines, signal_text, event_entry, systemd_facts
 
 CAT = """-- be02cf6855d2428ba40df7e9d022f03d
