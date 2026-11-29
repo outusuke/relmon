@@ -40,7 +40,7 @@ def fake(calls=None, entries=(OLDER, OTHER, ENTRY), docs="LoadState=loaded\nActi
             return R(stdout=cat, returncode=rc)
         if args[0] == "journalctl":
             return R(stdout="\n".join(json.dumps(e) for e in entries) + "\nnot json\n", returncode=0)
-        if args[0] in ("rpm", "dpkg", "dpkg-query"):
+        if args[0] in ("rpm", "dpkg", "dpkg-query", "pacman"):
             return R(stdout="", returncode=1)
         return R(stdout=docs, returncode=0)
     return run
@@ -133,4 +133,12 @@ def run_pkg(args, **kw):
     return run_cd(args, **kw)
 out = systemd_facts(crash, TS, run_pkg)
 assert "Program: Usage monitor" in out and "Package: gnome-usage-48-1" in out and "Installed or updated 2 day(s) before this crash" in out
+def run_dump_pkg(args, **kw):
+    assert args[0] not in ("rpm", "dpkg", "dpkg-query", "pacman"), "package manager asked despite Package:"
+    if args[0] == "coredumpctl":
+        return R(stdout=INFO.replace("    Executable:", "       Package: gnome-usage/48.0-9.fc45\n    Executable:"), returncode=0)
+    return run_cd(args, **kw)
+out = systemd_facts(crash, TS, run_dump_pkg)
+assert "Package: gnome-usage/48.0-9.fc45" in out and out[1].startswith("Next step: look for an update of gnome-usage;")
+assert not any(l.startswith(("Program:", "Installed")) for l in out)
 print("systemd facts ok")

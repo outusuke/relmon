@@ -207,25 +207,61 @@ def crash_summary(frames, exe, sig):
     return [f"In plain words: {where}" + (f" ({why})." if why else ".")]
 
 
+def _rpm(out):
+    name, _, rest = out.splitlines()[0].partition("\t")
+    summary, _, when = rest.partition("\t")
+    return name, summary, float(when) if when.isdigit() else None
+
+
+def _dpkg(out):
+    name, _, summary = out.splitlines()[0].partition("\t")
+    return name, summary, None
+
+
+MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+
+
+def _pacman(out):
+    f = dict(re.findall(r"^([A-Za-z][A-Za-z ]*?)\s*: (.*)$", out, re.M))
+    if "Name" not in f:
+        return None
+    when = None
+    # C-locale %c, read by hand: strptime would follow the GUI's locale
+    m = re.search(r"([A-Z][a-z]{2}) +(\d+) (\d+):(\d+):(\d+) (\d{4})", f.get("Install Date", ""))
+    if m and m[1] in MONTHS:
+        when = time.mktime((int(m[6]), MONTHS.index(m[1]) + 1, int(m[2]), int(m[3]), int(m[4]), int(m[5]), 0, 0, -1))
+    return f"{f['Name']}-{f.get('Version', '')}", f.get("Description", ""), when
+
+
+# (owner command, regex for the package in its output, info command, parser of the info output); "{}" is the file or the
+# package. A manager whose owner command already prints everything has no info command. One entry per package manager.
+PACKAGE_MANAGERS = (
+    (["rpm", "-qf", "--qf", "%{NAME}-%{VERSION}-%{RELEASE}\\t%{SUMMARY}\\t%{INSTALLTIME}\\n", "{}"], None, None, _rpm),
+    (["dpkg", "-S", "{}"], r"^([^,\s]+?)(?:,|: )",
+     ["dpkg-query", "-W", "-f", "${Package}-${Version}\\t${binary:Summary}\\n", "{}"], _dpkg),
+    (["pacman", "-Qoq", "{}"], r"^(\S+)", ["pacman", "-Qi", "{}"], _pacman),
+)
+
+
 def package_info(exe, run=subprocess.run):
-    """(name-version, one-line description, install time or None) of the package owning exe, from rpm or dpkg."""
-    def ask(*cmd):
+    """(name-version, one-line description, install time or None) of the package owning exe, from the first package
+    manager on this machine that knows the file; None if there is none. Missing tools are skipped."""
+    def ask(cmd, arg):
         try:
-            r = run(list(cmd), capture_output=True, text=True, timeout=10)
+            r = run([arg if a == "{}" else a for a in cmd], capture_output=True, text=True, timeout=10,
+                    env={**os.environ, "LC_ALL": "C"})
         except (OSError, subprocess.TimeoutExpired):
             return ""
-        return r.stdout.strip().splitlines()[0] if r.returncode == 0 and r.stdout.strip() else ""
+        return r.stdout.strip() if r.returncode == 0 else ""
     if not exe or not exe.startswith("/"):
         return None
-    if out := ask("rpm", "-qf", "--qf", "%{NAME}-%{VERSION}-%{RELEASE}\\t%{SUMMARY}\\t%{INSTALLTIME}\\n", exe):
-        name, _, rest = out.partition("\t")
-        summary, _, when = rest.partition("\t")
-        return name, summary, float(when) if when.isdigit() else None
-    if owner := ask("dpkg", "-S", exe):
-        pkg = owner.rsplit(": ", 1)[0].split(",")[0].strip()
-        if info := ask("dpkg-query", "-W", "-f", "${Package}-${Version}\\t${binary:Summary}\\n", pkg):
-            name, _, summary = info.partition("\t")
-            return name, summary, None
+    for owner, pkg_re, info, parse in PACKAGE_MANAGERS:
+        out = ask(owner, exe)
+        if out and info:
+            m = re.search(pkg_re, out.splitlines()[0])
+            out = ask(info, m[1]) if m else ""
+        if out and (found := parse(out)):
+            return found
     return None
 
 
@@ -285,16 +321,16 @@ def systemd_facts(d, ts, run=subprocess.run):
     if d.get("category") == "crash":
         dump = coredump_info(raw.get("pid"), ts, run)
         plain = crash_summary([l for l in dump if FRAME_RE.search(l)], raw.get("exe"), sig)
-        pkg = package_info(raw.get("exe"), run)
+        have = next((l[8:].strip() for l in dump if l.startswith("Package:")), "")
+        pkg = None if have else package_info(raw.get("exe"), run)
         extra = []
         if pkg:
-            extra.append(f"Program: {pkg[1]}")
-            if not any(l.startswith("Package:") for l in dump):
-                extra.append(f"Package: {pkg[0]}")
+            extra += ([f"Program: {pkg[1]}"] if pkg[1] else []) + [f"Package: {pkg[0]}"]
             if pkg[2] and 0 <= ts - pkg[2] < 14 * 86400:
                 extra.append(f"Installed or updated {int((ts - pkg[2]) // 86400)} day(s) before this crash")
         if plain:
-            plain.append(f"Next step: look for an update of {pkg[0] if pkg else os.path.basename(raw['exe'])}; "
+            update = have.split()[0].split("/")[0] if have else pkg[0] if pkg else os.path.basename(raw["exe"])
+            plain.append(f"Next step: look for an update of {update}; "
                          "if it keeps crashing, report it with the details below (the copy button gathers them).")
         out = plain + out + extra + dump + crashdb.crash_reports(raw.get("exe"), ts)
     out += errno_lines(msg)

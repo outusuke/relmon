@@ -4,7 +4,7 @@ A reliability monitor for Linux, in the spirit of the Windows Reliability Monito
 and coredumps into a local SQLite database and shows a 30-day score chart with a grouped timeline of
 crashes, kernel/hardware errors (OOM, GPU, disk, thermal), failed services and unclean shutdowns.
 
-Works on any systemd distribution. No distro-specific code.
+Works on any systemd distribution. Nothing depends on a particular distro or package manager.
 
 ![relmon window](docs/screenshot.png)
 
@@ -17,7 +17,8 @@ Works on any systemd distribution. No distro-specific code.
 - Undo toast when hiding an event; shortcuts: Ctrl+F filter, F5 / Ctrl+R refresh
 - Journal context (±30 s) for each event, copy as a Markdown bug report
 - Repeated log lines folded into one with a count, jump to the first warning
-- What systemd itself knows about an event: message catalog text, result and exit status, unit state, man pages; for crashes the command line, stack top and, if present, the ABRT or Apport report, plus a plain-words summary of where it crashed, what the package is, and error numbers by name
+- What systemd itself knows about an event: message catalog text, result and exit status, unit state, man pages; for crashes the command line, stack top, the package (from systemd's own coredump record; if that has none, from rpm (also openSUSE), dpkg or pacman, whichever is installed; rpm and pacman also say when it was installed or updated) and a plain-words summary of where it crashed, plus error numbers by name
+- ABRT and Apport crash reports are an optional extra: they show up only when those tools are present
 - Mute noisy events, per-app crash trends, per-kernel score comparison
 - Desktop notifications for new panics and crashes (background timer)
 - Headless text/Markdown report, light and dark themes, keyboard and screen-reader support
