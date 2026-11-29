@@ -22,6 +22,9 @@ CREATE TABLE IF NOT EXISTS muted(
 # SQL fragment: events that are not muted (events stay in the DB; muting only hides them)
 NOT_MUTED = "NOT EXISTS (SELECT 1 FROM muted m WHERE m.fingerprint = events.fingerprint)"
 
+# list/badge grouping key: each unclean boot stays its own row so its journal can be opened
+GROUP_KEY = "CASE WHEN category='unclean' THEN 'boot:' || id ELSE fingerprint END"
+
 # category -> penalty per event
 WEIGHTS = {"panic": 8.0, "crash": 1.5, "oom": 2.0, "disk": 2.0, "gpu": 1.5, "thermal": 1.0,
            "kernel": 1.0, "service": 1.0, "unclean": 4.0, "error": 0.3, "change": 0.0}
@@ -209,14 +212,14 @@ def list_events(db, cat="all", day_start=None, text="", limit=PAGE):
         q += " AND ts>=? AND ts<?"; args += [day_start, day_start + 86400]
     for w in (text or "").split():
         q += " AND (source LIKE ? ESCAPE '\\' OR message LIKE ? ESCAPE '\\')"; args += [_like(w)] * 2
-    rows = db.execute(q + " GROUP BY fingerprint ORDER BY MAX(ts) DESC LIMIT ?", args + [limit + 1]).fetchall()
+    rows = db.execute(q + " GROUP BY " + GROUP_KEY + " ORDER BY MAX(ts) DESC LIMIT ?", args + [limit + 1]).fetchall()
     return rows[:limit], len(rows) > limit
 
 
 def category_counts(db, day_start=None):
     """{category: number of distinct (grouped) events} for the sidebar badges; muted events excluded.
     day_start limits the count to one local day, like list_events()."""
-    q, args = f"SELECT category, COUNT(DISTINCT fingerprint) FROM events WHERE {NOT_MUTED}", []
+    q, args = f"SELECT category, COUNT(DISTINCT {GROUP_KEY}) FROM events WHERE {NOT_MUTED}", []
     if day_start is not None:
         q += " AND ts>=? AND ts<?"; args += [day_start, day_start + 86400]
     return dict(db.execute(q + " GROUP BY category", args).fetchall())
