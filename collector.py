@@ -290,8 +290,26 @@ def collect_coredumps(db):
              f"{exe} crashed (signal {c.get('sig')})", None, c)
 
 
+def _failed_at(run, scope, unit):
+    try:
+        out = run(["systemctl", *scope, "show", unit, "--property=StateChangeTimestampMonotonic,InactiveEnterTimestampMonotonic"],
+                  capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    vals = dict(l.split("=", 1) for l in (out or "").splitlines() if "=" in l)
+    for k in ("StateChangeTimestampMonotonic", "InactiveEnterTimestampMonotonic"):
+        try:
+            us = int(vals.get(k, 0))
+        except ValueError:
+            continue
+        if us > 0:   # systemd stamps CLOCK_MONOTONIC, same clock as time.monotonic()
+            now = time.time()
+            return min(now, now - (time.monotonic() - us / 1e6))
+    return None
+
+
 def collect_failed(db, run=subprocess.run, boot=None):
-    """`systemctl --failed` (system + user): one 'service' event per failed unit per boot, stamped when first seen.
+    """`systemctl --failed` (system + user): one 'service' event per failed unit per boot, stamped when it failed (first seen if systemd doesn't say).
     Skipped when the journal already recorded a failure of that unit in this boot."""
     if boot is None:
         try:
@@ -310,7 +328,8 @@ def collect_failed(db, run=subprocess.run, boot=None):
             if db.execute("SELECT 1 FROM events WHERE category='service' AND boot_id=? "
                           "AND (fingerprint=? OR instr(raw_json, ?)>0) LIMIT 1", (boot, fp, f'"{unit}"')).fetchone():
                 continue
-            _add(db, time.time(), "service", 3, unit, msg, boot, {"UNIT": unit, "description": desc}, fp=fp)
+            _add(db, _failed_at(run, scope, unit) or time.time(), "service", 3, unit, msg, boot,
+                 {"UNIT": unit, "description": desc}, fp=fp)
 
 
 def _kernel(bid):
@@ -327,14 +346,34 @@ def _kernel(bid):
         p.kill(); p.wait()
 
 
-def _clean(bid):
-    """Heuristic: journald logs 'Journal stopped' during a normal shutdown."""
+CLEAN_IDS = {"d93fb3c9c24d451a97cea615ce59c00b", "98268866d1d54a499c4e98921d93bc40"}   # journal stopped, system shutdown initiated
+CLEAN_TEXT = {"Journal stopped", "Shutting down."}
+CLEAN_WINDOW = 120
+
+
+def parse_clean(out, last, window=CLEAN_WINDOW):
+    """1 if a shutdown marker is within `window` s of the boot's last entry, 0 if not, None if there was nothing to read."""
+    seen = False
+    for line in out.splitlines():
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        seen = True
+        ts = _ts(e)
+        if ts is not None and last - ts <= window and (
+                e.get("MESSAGE_ID") in CLEAN_IDS or _text(e.get("MESSAGE")).strip() in CLEAN_TEXT):
+            return 1
+    return 0 if seen else None
+
+
+def _clean(bid, last):
     try:
-        out = subprocess.run(["journalctl", "-b", bid, "-n", "100", "-o", "cat", "--no-pager"],
-                             capture_output=True, text=True, timeout=30).stdout
+        r = subprocess.run(["journalctl", "-b", bid, "-n", "300", "-o", "json", "--no-pager"],
+                           capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    return int("Journal stopped" in out or "Shutting down" in out)
+    return parse_clean(r.stdout, last) if r.returncode == 0 else None
 
 
 def collect_boots(db):
@@ -344,6 +383,7 @@ def collect_boots(db):
         boots = sorted(json.loads(out or "[]"), key=lambda b: b["first_entry"])
     except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):
         return
+    recheck = not db.execute("SELECT 1 FROM meta WHERE k='clean_v2'").fetchone()
     prev = None
     for i, b in enumerate(boots):
         bid, first, last = b["boot_id"], b["first_entry"] / 1e6, b["last_entry"] / 1e6
@@ -352,14 +392,21 @@ def collect_boots(db):
             continue
         row = db.execute("SELECT kernel, clean FROM boots WHERE boot_id=?", (bid,)).fetchone()
         kernel = platform.release() if current else ((row[0] if row and row[0] else None) or _kernel(bid))
-        clean = row[1] if row and row[1] is not None else (None if current else _clean(bid))
+        old = row[1] if row else None
+        clean = None if current else (_clean(bid, last) if recheck or old is None else old)
+        if clean is None:
+            clean = old
         db.execute("INSERT OR REPLACE INTO boots VALUES(?,?,?,?,?)", (bid, first, last, kernel, clean))
         if clean == 0:
             _add(db, last, "unclean", 3, "system", "Boot ended without a clean shutdown", bid, {})
+        elif clean == 1 and recheck:
+            db.execute("DELETE FROM events WHERE category='unclean' AND boot_id=?", (bid,))
         if kernel and prev and kernel != prev:
             msg = f"Kernel changed: {prev} -> {kernel}"
             _add(db, first, "change", 6, "kernel", msg, bid, {}, fp=hashlib.sha1(msg.encode()).hexdigest()[:16])
         prev = kernel or prev
+    if recheck:
+        db.execute("INSERT OR REPLACE INTO meta VALUES('clean_v2','1')")
 
 
 def prune_old(db):
