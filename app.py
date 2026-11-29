@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Reliability Monitor UI. Needs: PyGObject, GTK4, libadwaita (python3-gi, gir1.2-adw-1)."""
 import sys
-if "--report" in sys.argv:   # headless: never touches GTK
-    import collector; sys.exit(collector.main_report(sys.argv))
+if {"--report", "--install", "--uninstall", "--status"} & set(sys.argv):   # headless: never touches GTK
+    import collector; sys.exit(collector.main(sys.argv[1:]))
 import gi, threading
 import collector, integration
 gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1"); gi.require_version("PangoCairo", "1.0")

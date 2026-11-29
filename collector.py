@@ -504,9 +504,5 @@ def main(argv=None):
     return code
 
 
-def main_report(argv):
-    return main(argv[1:])
-
-
 if __name__ == "__main__":
     sys.exit(main())

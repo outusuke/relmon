@@ -22,10 +22,12 @@ Your user must be allowed to read the journal (group `systemd-journal`).
 
     python3 app.py                       # GUI
     python3 collector.py [--follow]      # collect once / keep collecting (--interval SEC, --debug)
-    python3 collector.py --report --md   # last 7 days as Markdown (also: app.py --report, --days N)
+    python3 collector.py --report --md   # last 7 days as Markdown (--days N)
     python3 collector.py --install       # background timer + app-menu entry (or: --install timer|menu)
     python3 collector.py --uninstall     # remove them again
     python3 collector.py --status        # what is enabled
+
+`app.py` accepts `--report`, `--install`, `--uninstall` and `--status` too.
 
 The setup menu in the app can enable background collection (a systemd user timer) and an app-menu entry.
 

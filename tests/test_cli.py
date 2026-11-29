@@ -41,6 +41,8 @@ here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 env = dict(os.environ, HOME=tempfile.mkdtemp(), PATH=tempfile.mkdtemp())
 r = subprocess.run([sys.executable, os.path.join(here, "collector.py"), "--status"], capture_output=True, text=True, env=env)
 assert r.returncode == 0 and r.stdout == "background collection: disabled\napp-menu entry: disabled\n", (r.stdout, r.stderr)
+r = subprocess.run([sys.executable, os.path.join(here, "app.py"), "--status"], capture_output=True, text=True, env=env)
+assert r.returncode == 0 and r.stdout == "background collection: disabled\napp-menu entry: disabled\n", (r.stdout, r.stderr)
 r = subprocess.run([sys.executable, os.path.join(here, "collector.py"), "--help"], capture_output=True, text=True, env=env)
 assert r.returncode == 0 and "--install" in r.stdout and "--follow" in r.stdout
 print("cli ok")
