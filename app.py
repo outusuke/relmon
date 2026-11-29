@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Reliability Monitor UI. Needs: PyGObject, GTK4, libadwaita (python3-gi, gir1.2-adw-1)."""
 import sys
-if {"--report", "--install", "--uninstall", "--status"} & set(sys.argv):   # headless: never touches GTK
+if {"--report", "--install", "--uninstall", "--status", "--doctor"} & set(sys.argv):   # headless: never touches GTK
     import collector; sys.exit(collector.main(sys.argv[1:]))
 import gi, threading
 import collector, integration
@@ -22,7 +22,8 @@ WINDOWS = (10, 30, 120)   # seconds of journal either side of an event; index = 
 
 CATS = [("all", "All events"), ("panic", "Panics"), ("crash", "App crashes"),
         ("oom", "Out of memory"), ("disk", "Disk / filesystem"),
-        ("gpu", "GPU"), ("thermal", "Thermal"), ("kernel", "Other kernel / hardware"), ("service", "Service failures"), ("unclean", "Unclean shutdowns"),
+        ("gpu", "GPU"), ("thermal", "Thermal"),
+        ("hardware", "Hardware errors"), ("hang", "Hangs / lockups"), ("kernel", "Other kernel / hardware"), ("service", "Service failures"), ("unclean", "Unclean shutdowns"),
         ("change", "Changes"), ("error", "Other errors"), ("apps", "App trends"), ("usual", "Usual problems"), ("kernels", "Kernels"),
         ("muted", "Muted")]
 

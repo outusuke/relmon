@@ -27,7 +27,7 @@ GROUP_KEY = "CASE WHEN category='unclean' THEN 'boot:' || id ELSE fingerprint EN
 
 # category -> penalty per event
 WEIGHTS = {"panic": 8.0, "crash": 1.5, "oom": 2.0, "disk": 2.0, "gpu": 1.5, "thermal": 1.0,
-           "kernel": 1.0, "service": 1.0, "unclean": 4.0, "error": 0.3, "change": 0.0}
+           "hardware": 2.0, "hang": 2.0, "kernel": 1.0, "service": 1.0, "unclean": 4.0, "error": 0.3, "change": 0.0}
 
 # message patterns (matched on the lower-cased text) for the specific kernel/hardware categories
 PATTERNS = [
@@ -39,6 +39,8 @@ PATTERNS = [
              r"\b(ext4|f2fs|fat|exfat|ntfs3?)-fs\b.*(error|warning)|\bxfs\b.*(corrupt|metadata)|\bbtrfs\b.*(error|corrupt)"),
     ("thermal", r"temperature above threshold|core temperature|package temperature|critical temperature|"
                 r"thermal throttl|thermal.*(critical|trip)|cpu clock throttled|overheat"),
+    ("hardware", r"\[hardware error\]|machine check|\bedac\b.*(\bce\b|\bue\b|correct)|pcie bus error|\baer: .*\berror\b"),
+    ("hang", r"blocked for more than \d+ seconds|\b(soft|hard) lockup|workqueue lockup|\brcu.*\bstall"),
 ]
 _PATTERNS = [(k, re.compile(p)) for k, p in PATTERNS]
 NUM_RE = re.compile(r"0x[0-9a-f]+|\d+")
@@ -51,7 +53,7 @@ RETENTION_DAYS = 90   # older events/boots are pruned
 # An event that showed up on at least USUAL_MIN of the previous USUAL_DAYS days is "usual" for the machine:
 # it no longer lowers the score and is listed separately instead. These categories never count as usual.
 USUAL_DAYS, USUAL_MIN = 7, 3
-NEVER_USUAL = frozenset({"panic", "unclean", "disk"})
+NEVER_USUAL = frozenset({"panic", "unclean", "disk", "hardware", "hang"})
 # A usual event stops being usual on a day when it fires at least SPIKE_MIN times and SPIKE_FACTOR times more than on its
 # busiest day of the previous USUAL_DAYS days: a chronic problem that suddenly gets much worse counts again.
 SPIKE_FACTOR, SPIKE_MIN = 5, 10
@@ -69,23 +71,23 @@ def connect(path=DB_PATH):
 def _migrate(db):
     """v2: a NULL boot_id defeated UNIQUE (NULLs are distinct), so coredumps were re-inserted every run.
     Drop those duplicates once, then store '' instead of NULL.
-    v3: re-file old 'kernel'/'error' events into the specific categories (oom, gpu, disk, thermal)."""
-    done = {r[0] for r in db.execute("SELECT k FROM meta WHERE k IN ('v2','v3')")}
+    v3/v4: re-file old 'kernel'/'error' events into the specific categories (v4 added hardware and hang)."""
+    done = {r[0] for r in db.execute("SELECT k FROM meta WHERE k IN ('v2','v3','v4')")}
     if "v2" not in done:
         db.execute("DELETE FROM events WHERE boot_id IS NULL AND id NOT IN "
                    "(SELECT MIN(id) FROM events WHERE boot_id IS NULL GROUP BY ts, fingerprint)")
         db.execute("UPDATE events SET boot_id='' WHERE boot_id IS NULL")
         db.execute("INSERT INTO meta VALUES('v2','1')")
-    if "v3" not in done:
+    if not {"v3", "v4"} <= done:
         for i, msg in db.execute("SELECT id, message FROM events WHERE category IN ('kernel','error')").fetchall():
             if cat := specific_category(msg):
                 db.execute("UPDATE events SET category=? WHERE id=?", (cat, i))
-        db.execute("INSERT INTO meta VALUES('v3','1')")
+        db.executemany("INSERT OR REPLACE INTO meta VALUES(?,'1')", [("v3",), ("v4",)])
     db.commit()
 
 
 def specific_category(message):
-    """'oom' | 'gpu' | 'disk' | 'thermal' if the message matches, else None."""
+    """'oom' | 'gpu' | 'disk' | 'thermal' | 'hardware' | 'hang' if the message matches, else None."""
     m = (message or "").lower()
     return next((k for k, rx in _PATTERNS if rx.search(m)), None)
 

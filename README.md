@@ -2,7 +2,7 @@
 
 A reliability monitor for Linux, in the spirit of the Windows Reliability Monitor. It reads the systemd journal
 and coredumps into a local SQLite database and shows a 30-day score chart with a grouped timeline of
-crashes, kernel/hardware errors (OOM, GPU, disk, thermal), failed services and unclean shutdowns.
+crashes, kernel/hardware errors (OOM, GPU, disk, thermal, hardware faults such as machine checks, memory and PCIe errors, hangs and lockups), failed services and unclean shutdowns.
 
 Works on any systemd distribution. Nothing depends on a particular distro or package manager.
 
@@ -33,8 +33,9 @@ Your user must be allowed to read the journal (group `systemd-journal`).
     python3 collector.py --install       # background timer + app-menu entry (or: --install timer|menu)
     python3 collector.py --uninstall     # remove them again
     python3 collector.py --status        # what is enabled
+    python3 collector.py --doctor        # can this machine show relmon anything? (journal access, persistence, coredumps)
 
-`app.py` accepts `--report`, `--install`, `--uninstall` and `--status` too.
+`app.py` accepts `--report`, `--install`, `--uninstall`, `--status` and `--doctor` too.
 
 The setup menu in the app can enable background collection (a systemd user timer) and an app-menu entry.
 

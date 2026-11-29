@@ -759,6 +759,7 @@ def make_parser():
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--report", action="store_true", help="print the summary from the database instead of collecting")
     mode.add_argument("--status", action="store_true", help="show whether background collection and the app-menu entry are enabled")
+    mode.add_argument("--doctor", action="store_true", help="check that this machine lets relmon see journal errors and crashes")
     for name, verb in (("install", "enable"), ("uninstall", "disable")):
         mode.add_argument(f"--{name}", nargs="?", const="all", choices=TARGETS, metavar="{timer,menu,all}",
                           help=f"{verb} background collection (timer), the app-menu entry, or all (default)")
@@ -789,6 +790,37 @@ def main_status():
     return 0
 
 
+def doctor(run=subprocess.run, isdir=os.path.isdir, read=lambda p: open(p).read()):
+    """[(ok, text)]: what decides whether relmon can see anything on this machine."""
+    try:
+        r = run(["journalctl", "-n", "1", "--no-pager"], capture_output=True, text=True, timeout=30)
+        seen = r.returncode == 0 and "not seeing messages" not in (r.stderr or "") + (r.stdout or "")
+    except (OSError, subprocess.TimeoutExpired):
+        seen = False
+    kept = isdir("/var/log/journal")
+    try:
+        pattern = read("/proc/sys/kernel/core_pattern").strip()
+    except OSError:
+        pattern = ""
+    dumps = "systemd-coredump" in pattern
+    return [
+        (seen, "the journal is readable" if seen else
+         "the journal cannot be read: is journalctl installed, and is your user in the systemd-journal group?"),
+        (kept, "the journal is kept across reboots" if kept else
+         "the journal lives in memory only, so events from before the last boot are lost "
+         "(create /var/log/journal or set Storage=persistent in journald.conf)"),
+        (dumps, "crashes are collected by systemd-coredump" if dumps else
+         f"crashes are not collected by systemd-coredump (core_pattern: {pattern or 'unreadable'}), so app crashes will not show up"),
+    ]
+
+
+def main_doctor():
+    checks = doctor()
+    for ok, text in checks:
+        print(("ok:      " if ok else "problem: ") + text)
+    return 0 if all(ok for ok, _ in checks) else 1
+
+
 def _pass(db):
     try:
         run_once(db, notify=True)
@@ -807,6 +839,8 @@ def main(argv=None):
         return main_setup(args)
     if args.status:
         return main_status()
+    if args.doctor:
+        return main_doctor()
     db = connect()
     code = _pass(db)   # timer / command line: notify; the app window does not
     if args.debug:

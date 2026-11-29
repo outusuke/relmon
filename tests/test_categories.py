@@ -21,6 +21,19 @@ assert C("nvme nvme0: I/O 12 QID 3 timeout, aborting", "kernel") == "disk"
 assert C("BTRFS error (device sda2): bdev /dev/sda2 errs: wr 1", "kernel") == "disk"
 assert C("CPU0: Package temperature above threshold, cpu clock throttled (total events = 5)", "kernel") == "thermal"
 assert C("thermal thermal_zone0: critical temperature reached, shutting down", "kernel") == "thermal"
+assert C("mce: [Hardware Error]: Machine check events logged", "kernel") == "hardware"
+assert C("[Hardware Error]: CPU 0: Machine Check: 0 Bank 5: be00000000800400", "kernel") == "hardware"
+assert C("EDAC MC0: 1 CE memory read error on CPU_SrcID#0_Ha#0_Chan#1_DIMM#0 (channel:1 slot:0)", "kernel") == "hardware"
+assert C("EDAC MC1: 1 UE memory read error on DIMM#2", "kernel") == "hardware"
+assert C("pcieport 0000:00:1c.0: PCIe Bus Error: severity=Uncorrected (Non-Fatal), type=Transaction Layer", "kernel") == "hardware"
+assert C("pcieport 0000:00:1c.0: AER: Uncorrected (Fatal) error received: 0000:02:00.0", "kernel") == "hardware"
+assert C("INFO: task jbd2/sda1-8:312 blocked for more than 120 seconds.", "kernel") == "hang"
+assert C("watchdog: BUG: soft lockup - CPU#3 stuck for 22s! [kworker/3:1:88]", "kernel") == "hang"
+assert C("NMI watchdog: Watchdog detected hard LOCKUP on cpu 2", "kernel") == "hang"
+assert C("rcu: INFO: rcu_sched self-detected stall on CPU", "kernel") == "hang"
+assert C("EDAC MC0: Giving out device to module sb_edac controller Sandy Bridge SrcID#0_Ha#0", "kernel") == "kernel"
+assert C("pcieport 0000:00:1c.0: AER: enabled with IRQ 122", "kernel") == "kernel"
+assert C("thread blocked for more than a moment", None) == "error"
 # fallbacks and precedence
 assert C("usb 1-1: device descriptor read error", "kernel") == "kernel"
 assert C("Kernel panic - not syncing: Fatal exception", "kernel") == "panic"
@@ -28,7 +41,8 @@ assert C("Failed with result 'exit-code'.", None, True) == "service"
 assert C("something broke", None) == "error"
 assert C("Out of memory", None) == "error" and C("room temperature is fine", "kernel") == "kernel"   # no false positives
 assert C(None) == "error"
-for c in ("oom", "disk", "gpu", "thermal"): assert c in WEIGHTS
+for c in ("oom", "disk", "gpu", "thermal", "hardware", "hang"): assert c in WEIGHTS
+assert {"hardware", "hang"} <= NEVER_USUAL
 
 # parse_failed
 j = json.dumps([{"unit": "foo.service", "load": "loaded", "active": "failed", "sub": "failed", "description": "Foo"},
@@ -48,6 +62,18 @@ db = connect(p)
 q = lambda: [r[0] for r in db.execute("SELECT category FROM events ORDER BY id")]
 assert q() == ["disk", "kernel", "oom", "crash"], q()
 db.close(); db = connect(p); assert q() == ["disk", "kernel", "oom", "crash"]
+
+# a database that already ran v3 gets its old kernel events re-filed into the new categories once
+p = os.path.join(tempfile.mkdtemp(), "v3.db")
+raw = sqlite3.connect(p); raw.executescript(SCHEMA)
+raw.executemany("INSERT INTO meta VALUES(?, '1')", [("v2",), ("v3",)])
+for i, msg in enumerate(["mce: [Hardware Error]: Machine check events logged", "watchdog: BUG: soft lockup - CPU#1 stuck", "usb reset"]):
+    raw.execute("INSERT INTO events(ts,category,source,message,fingerprint,boot_id) VALUES(?,'kernel','kernel',?,?,'b')", (now - i, msg, str(i)))
+raw.commit(); raw.close()
+db = connect(p)
+assert [r[0] for r in db.execute("SELECT category FROM events ORDER BY id")] == ["hardware", "hang", "kernel"]
+db.close(); db = connect(p)
+assert db.execute("SELECT COUNT(*) FROM meta WHERE k IN ('v3','v4')").fetchone()[0] == 2
 
 # collect_failed: one event per unit per boot; skipped if the journal already has it
 def fake(cmd, **kw):
