@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Reads journal errors + coredumps into SQLite. Run: python collector.py [--follow]"""
-import argparse, fcntl, hashlib, json, os, platform, re, shlex, signal, subprocess, sys, threading, time
+import argparse, errno, fcntl, hashlib, json, os, platform, re, shlex, signal, subprocess, sys, threading, time
 from collections import namedtuple
 from datetime import datetime
 import crashdb, integration
@@ -183,6 +183,62 @@ def coredump_info(pid, ts, run=subprocess.run):
     return coredump_lines(r.stdout or "") if r.returncode == 0 else []
 
 
+SIGNAL_MEANING = {"SIGSEGV": "invalid memory access", "SIGABRT": "the program aborted itself after a failed check",
+                  "SIGBUS": "bad memory access", "SIGFPE": "invalid arithmetic", "SIGILL": "invalid CPU instruction"}
+FRAME_RE = re.compile(r"#\d+\s+0x[0-9a-f]+\s+(\S+)\s+\((\S+)\s*\+")
+ERRNO_RE = re.compile(r"(?:error|errno|err|ret|rc|returned|failed with)\W{0,3}(-\d{1,3})\b", re.I)
+
+
+def crash_summary(frames, exe, sig):
+    """Plain-words lines about where a crash happened and what to do, from the stack lines of coredump_lines()."""
+    app = os.path.basename(exe or "")
+    stack = [m.groups() for f in frames if (m := FRAME_RE.search(f))]
+    if not stack or not app:
+        return []
+    (func, mod), own = stack[0], next((f for f, m in stack if m == app), None)
+    why = SIGNAL_MEANING.get((sig or "").split(" ")[0])
+    if mod == app:
+        where = f"{app} crashed in its own code ({func})"
+    elif own:
+        where = f"{app} crashed inside the library {mod} ({func}) while running its own code ({own}); " \
+                f"usually the app handed the library something invalid, so the bug is most likely in {app}"
+    else:
+        where = f"{app} crashed inside {mod} ({func}), with none of its own code in the top of the stack"
+    return [f"In plain words: {where}" + (f" ({why})." if why else ".")]
+
+
+def package_info(exe, run=subprocess.run):
+    """(name-version, one-line description, install time or None) of the package owning exe, from rpm or dpkg."""
+    def ask(*cmd):
+        try:
+            r = run(list(cmd), capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+        return r.stdout.strip().splitlines()[0] if r.returncode == 0 and r.stdout.strip() else ""
+    if not exe or not exe.startswith("/"):
+        return None
+    if out := ask("rpm", "-qf", "--qf", "%{NAME}-%{VERSION}-%{RELEASE}\\t%{SUMMARY}\\t%{INSTALLTIME}\\n", exe):
+        name, _, rest = out.partition("\t")
+        summary, _, when = rest.partition("\t")
+        return name, summary, float(when) if when.isdigit() else None
+    if owner := ask("dpkg", "-S", exe):
+        pkg = owner.rsplit(": ", 1)[0].split(",")[0].strip()
+        if info := ask("dpkg-query", "-W", "-f", "${Package}-${Version}\\t${binary:Summary}\\n", pkg):
+            name, _, summary = info.partition("\t")
+            return name, summary, None
+    return None
+
+
+def errno_lines(message):
+    """'Error -110: ETIMEDOUT (Connection timed out)' for each errno-looking number in a message."""
+    out = []
+    for n in ERRNO_RE.findall(message or ""):
+        name = errno.errorcode.get(-int(n))
+        if name and (line := f"Error {n}: {name} ({os.strerror(-int(n))})") not in out:
+            out.append(line)
+    return out
+
+
 def signal_text(sig):
     """'SIGSEGV (11): Segmentation fault' from the signal number coredumpctl reports, else None."""
     try:
@@ -227,7 +283,21 @@ def systemd_facts(d, ts, run=subprocess.run):
     if sig := signal_text(raw.get("sig")):
         out.append(f"Signal: {sig}")
     if d.get("category") == "crash":
-        out += coredump_info(raw.get("pid"), ts, run) + crashdb.crash_reports(raw.get("exe"), ts)
+        dump = coredump_info(raw.get("pid"), ts, run)
+        plain = crash_summary([l for l in dump if FRAME_RE.search(l)], raw.get("exe"), sig)
+        pkg = package_info(raw.get("exe"), run)
+        extra = []
+        if pkg:
+            extra.append(f"Program: {pkg[1]}")
+            if not any(l.startswith("Package:") for l in dump):
+                extra.append(f"Package: {pkg[0]}")
+            if pkg[2] and 0 <= ts - pkg[2] < 14 * 86400:
+                extra.append(f"Installed or updated {int((ts - pkg[2]) // 86400)} day(s) before this crash")
+        if plain:
+            plain.append(f"Next step: look for an update of {pkg[0] if pkg else os.path.basename(raw['exe'])}; "
+                         "if it keeps crashing, report it with the details below (the copy button gathers them).")
+        out = plain + out + extra + dump + crashdb.crash_reports(raw.get("exe"), ts)
+    out += errno_lines(msg)
     units = []
     for u in [e.get("UNIT"), e.get("USER_UNIT"), d.get("unit")] + UNIT_RE.findall(msg):
         if u and not u.startswith("-") and u not in GENERIC_UNITS and u not in units:

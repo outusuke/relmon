@@ -3,7 +3,7 @@ import json
 from types import SimpleNamespace as R
 import collector
 collector.crashdb.crash_reports = lambda exe, ts: []   # keep the real /var/crash and ABRT dirs out of the test
-from collector import parse_catalog, catalog_text, unit_info, unit_line, coredump_lines, signal_text, event_entry, systemd_facts
+from collector import parse_catalog, catalog_text, unit_info, unit_line, coredump_lines, crash_summary, package_info, errno_lines, signal_text, event_entry, systemd_facts
 
 CAT = """-- be02cf6855d2428ba40df7e9d022f03d
 Subject: A start job for unit @UNIT@ has failed
@@ -40,6 +40,8 @@ def fake(calls=None, entries=(OLDER, OTHER, ENTRY), docs="LoadState=loaded\nActi
             return R(stdout=cat, returncode=rc)
         if args[0] == "journalctl":
             return R(stdout="\n".join(json.dumps(e) for e in entries) + "\nnot json\n", returncode=0)
+        if args[0] in ("rpm", "dpkg", "dpkg-query"):
+            return R(stdout="", returncode=1)
         return R(stdout=docs, returncode=0)
     return run
 
@@ -95,7 +97,40 @@ def run_cd(args, **kw):
     return R(stdout=INFO, returncode=0) if args[0] == "coredumpctl" else fake(entries=[], docs="LoadState=loaded\n")(args, **kw)
 crash["raw"] = dict(crash["raw"], pid=4242)
 out = systemd_facts(crash, TS, run_cd)
-assert out[0].startswith("Signal: SIGSEGV") and out[1].startswith("Command Line:") and out[-1].endswith("+ 0x2)")
-assert cd_calls[-1][:3] == ["coredumpctl", "info", "--no-pager"] and cd_calls[-1][-1] == "4242"
+assert out[0].startswith("In plain words: firefox crashed inside libc.so.6 (raise)") and out[0].endswith("(invalid memory access).")
+assert out[1].startswith("Next step: look for an update of firefox;") and out[2].startswith("Signal: SIGSEGV") and out[3].startswith("Command Line:")
+assert out[-1].endswith("+ 0x2)")
+cd = [c for c in cd_calls if c[0] == "coredumpctl"][-1]
+assert cd[:3] == ["coredumpctl", "info", "--no-pager"] and cd[-1] == "4242"
 assert catalog_text("x", fake(rc=1)) == "" and catalog_text("x", fake()) == CAT
+FR = ["  #0  0x00007fe8 g_str_hash (libglib-2.0.so.0 + 0xdfd54)", "  #1  0x0000560a usage_get_default (gnome-usage + 0x4dd29)"]
+r = crash_summary(FR, "/usr/bin/gnome-usage", "SIGSEGV (11): Segmentation fault")
+assert len(r) == 1 and "inside the library libglib-2.0.so.0 (g_str_hash) while running its own code (usage_get_default)" in r[0]
+assert "most likely in gnome-usage" in r[0] and r[0].endswith("(invalid memory access).")
+assert "in its own code (usage_get_default)" in crash_summary(FR[1:], "/usr/bin/gnome-usage", None)[0]
+assert crash_summary([], "/usr/bin/x", None) == [] and crash_summary(FR, None, None) == []
+
+RPM = "gnome-usage-48.0-9.fc45\tUsage monitor\t1700000000\n"
+def pkgs(out_rpm="", out_dpkg="", info=""):
+    def run(args, **kw):
+        if args[0] == "rpm": return R(stdout=out_rpm, returncode=0 if out_rpm else 1)
+        if args[0] == "dpkg": return R(stdout=out_dpkg, returncode=0 if out_dpkg else 1)
+        if args[0] == "dpkg-query": return R(stdout=info, returncode=0 if info else 1)
+        raise OSError
+    return run
+assert package_info("/usr/bin/gnome-usage", pkgs(out_rpm=RPM)) == ("gnome-usage-48.0-9.fc45", "Usage monitor", 1700000000.0)
+assert package_info("/usr/bin/x", pkgs(out_dpkg="libfoo:amd64, bar: /usr/bin/x\n", info="libfoo:amd64-1.2\tFoo lib\n")) == ("libfoo:amd64-1.2", "Foo lib", None)
+assert package_info("/usr/bin/x", pkgs()) is None and package_info("-rf", pkgs(out_rpm=RPM)) is None and package_info(None, pkgs()) is None
+assert package_info("/usr/bin/x", lambda *a, **k: (_ for _ in ()).throw(OSError())) is None
+
+assert errno_lines("probe failed with error -110") == ["Error -110: ETIMEDOUT (Connection timed out)"]
+assert errno_lines("xhci: ret=-22, rc -5 and error -22") == ["Error -22: EINVAL (Invalid argument)", "Error -5: EIO (Input/output error)"]
+assert errno_lines("temperature -300 at pin -1 error 5") == [] and errno_lines(None) == []
+
+crash["raw"] = dict(crash["raw"], exe="/usr/bin/gnome-usage")
+def run_pkg(args, **kw):
+    if args[0] == "rpm": return R(stdout=f"gnome-usage-48-1\tUsage monitor\t{int(TS - 2 * 86400 - 60)}\n", returncode=0)
+    return run_cd(args, **kw)
+out = systemd_facts(crash, TS, run_pkg)
+assert "Program: Usage monitor" in out and "Package: gnome-usage-48-1" in out and "Installed or updated 2 day(s) before this crash" in out
 print("systemd facts ok")

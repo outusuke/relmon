@@ -86,61 +86,66 @@ class Window(Adw.ApplicationWindow):
                                     description="No events for this selection.")
         self.stack = Gtk.Stack(); self.stack.add_named(self.list, "list"); self.stack.add_named(self.empty, "empty")
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        # detail pane under the list, hidden until a row is clicked
         self.sel = None
-        self.meta = Gtk.Label(xalign=0, selectable=True, wrap=True, margin_start=12, margin_end=40, margin_top=8)
+        self.meta = Gtk.Label(xalign=0, selectable=True, wrap=True)
         self.log = Gtk.TextView(editable=False, cursor_visible=False, monospace=True,
-                                left_margin=12, top_margin=6, bottom_margin=6)
+                                left_margin=12, right_margin=12, top_margin=8, bottom_margin=8)
         buf, hl = self.log.get_buffer(), Gdk.RGBA()
         hl.parse("rgba(128,128,128,0.25)")
-        buf.create_tag("err", foreground="#e0463a"); buf.create_tag("warn", foreground="#d99a1a")
-        buf.create_tag("dim", foreground="#888888"); buf.create_tag("event", weight=700, background_rgba=hl)
-        close = named(Gtk.Button(icon_name="window-close-symbolic", css_classes=["flat"]), "Close details")
-        close.connect("clicked", lambda _: self.detail.set_visible(False))
+        for tag in ("err", "warn", "dim"): buf.create_tag(tag)
+        buf.create_tag("event", weight=700, background_rgba=hl)
+        self.set_log_colors()
+        Adw.StyleManager.get_default().connect("notify::dark", lambda *_: self.set_log_colors())
         self.copy_btn = named(Gtk.Button(icon_name="edit-copy-symbolic", css_classes=["flat"],
                                          tooltip_text="Copy for bug report (Markdown)", sensitive=False),
                               "Copy for bug report (Markdown)")
         self.copy_btn.connect("clicked", self.copy_report)
-        btns = Gtk.Box(halign=Gtk.Align.END, valign=Gtk.Align.START)
-        btns.append(self.copy_btn); btns.append(close)
-        top = Gtk.Overlay(child=self.meta); top.add_overlay(btns)
-        self.facts_text = Gtk.Label(xalign=0, wrap=True, selectable=True, css_classes=["caption"],
-                                    margin_start=12, margin_end=12, margin_top=4, margin_bottom=4)
-        self.facts = Gtk.ScrolledWindow(child=self.facts_text, visible=False, propagate_natural_height=True, max_content_height=110,
-                                        hscrollbar_policy=Gtk.PolicyType.NEVER,
-                                        tooltip_text="What systemd itself knows about this event")
+        self.copy_cmd = named(Gtk.Button(icon_name="utilities-terminal-symbolic", css_classes=["flat"],
+                                         tooltip_text="Copy journalctl command"), "Copy journalctl command")
+        self.copy_cmd.connect("clicked", self.copy_command)
+        self.title = Adw.WindowTitle()
+        self.facts_text = Gtk.Label(xalign=0, wrap=True, selectable=True, css_classes=["caption", "monospace"])
+        self.facts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, visible=False)
+        self.facts.append(Gtk.Label(label="Details from this machine", xalign=0, css_classes=["caption-heading"]))
+        self.facts.append(self.facts_text)
         self.warn_mark = None
         self.cur = None   # (detail dict, ts, journal lines or None) of the open event
-        self.detail = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, visible=False)
-        fbar = Gtk.Box(spacing=6, margin_start=12, margin_end=12, margin_top=4, margin_bottom=4)
+        info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_start=12, margin_end=12, margin_top=12, margin_bottom=12)
+        info.append(self.meta); info.append(self.facts)
+        card = Gtk.Box(css_classes=["card"], margin_start=12, margin_end=12, margin_top=12); card.append(info)
+        summary = Gtk.ScrolledWindow(child=card, propagate_natural_height=True, max_content_height=300,
+                                     hscrollbar_policy=Gtk.PolicyType.NEVER)
         self.f_err = Gtk.ToggleButton(label="Warnings and errors", tooltip_text="Hide info and debug lines")
         self.f_unit = Gtk.ToggleButton(label="Related lines", tooltip_text="Only lines that mention the event's service or process")
         self.f_wrap = Gtk.ToggleButton(label="Wrap lines")
         self.f_jump = Gtk.Button(label="First warning", tooltip_text="Scroll to the first warning or error in the log", sensitive=False)
         self.f_jump.connect("clicked", self.jump_warning)
-        self.log_info = Gtk.Label(css_classes=["dim-label"], hexpand=True, xalign=1)
+        self.log_info = Gtk.Label(css_classes=["dim-label", "caption"], xalign=0, margin_start=12, margin_end=12,
+                                  margin_top=6, margin_bottom=10)
         self.f_win = named(Gtk.DropDown(model=Gtk.StringList.new(["±10 s", "±30 s", "±2 min"]), selected=1,
                                         tooltip_text="Journal time window around the event"), "Journal time window")
         self.f_win.connect("notify::selected", lambda *_: self.cur and self.load_log())
-        self.copy_cmd = named(Gtk.Button(icon_name="utilities-terminal-symbolic", css_classes=["flat"],
-                                         tooltip_text="Copy journalctl command"), "Copy journalctl command")
-        self.copy_cmd.connect("clicked", self.copy_command)
-        fbar.append(self.f_win)
+        toggles = Gtk.Box(css_classes=["linked"])
         for b in (self.f_err, self.f_unit, self.f_wrap):
-            b.connect("toggled", lambda _: self.render_log()); fbar.append(b)
-        fbar.append(self.f_jump); fbar.append(self.log_info); fbar.append(self.copy_cmd)
-        self.detail.append(top)
-        self.detail.append(self.facts)
-        self.detail.append(fbar)
-        self.detail.append(Gtk.ScrolledWindow(child=self.log, vexpand=True, min_content_height=160))
-        self.paned = paned = Gtk.Paned(orientation=Gtk.Orientation.VERTICAL, vexpand=True, resize_end_child=True,
-                          shrink_end_child=False, start_child=Gtk.ScrolledWindow(child=self.stack),
-                          end_child=self.detail)
+            b.connect("toggled", lambda _: self.render_log()); toggles.append(b)
+        fbar = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=8, column_spacing=6, row_spacing=6,
+                           margin_start=12, margin_end=12, margin_top=8, homogeneous=False)
+        for w in (self.f_win, toggles, self.f_jump): fbar.append(w)
+        logwin = Gtk.ScrolledWindow(child=self.log, vexpand=True, min_content_height=220, css_classes=["card"],
+                                    overflow=Gtk.Overflow.HIDDEN, margin_start=12, margin_end=12, margin_top=8)
+        self.detail = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        for w in (summary, fbar, logwin, self.log_info): self.detail.append(w)
+        head = Adw.HeaderBar(title_widget=self.title); head.pack_end(self.copy_btn); head.pack_end(self.copy_cmd)
+        dview = Adw.ToolbarView(content=self.detail); dview.add_top_bar(head)
+        self.dialog = Adw.Dialog(child=dview, title="Event details", content_width=980, content_height=760)
+        self.dialog_open = False
+        self.dialog.connect("closed", lambda _: setattr(self, "dialog_open", False))
         self.search = Gtk.SearchEntry(placeholder_text="Filter by source or message (Ctrl+F)", margin_start=12, margin_end=12,
                                       margin_top=8)
         self.search.connect("search-changed", self.on_search)
         box.append(self.chart_title); box.append(self.chart_sub); box.append(self.chart); box.append(legend)
-        box.append(self.banner); box.append(self.search); box.append(paned)
+        box.append(self.banner); box.append(self.search)
+        box.append(Gtk.ScrolledWindow(child=self.stack, vexpand=True))
         self.refresh_btn = named(Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Refresh (F5)"), "Refresh")
         self.refresh_btn.connect("clicked", lambda _: self.refresh())
         bar = Adw.HeaderBar(); bar.pack_end(self.setup_menu()); bar.pack_end(self.refresh_btn)
@@ -329,11 +334,10 @@ class Window(Adw.ApplicationWindow):
         self.cur = (d, ts, None); self.copy_btn.set_sensitive(False)
         can = any(collector.related_terms(d)); self.f_unit.set_sensitive(can)
         if not can: self.f_unit.set_active(False)
-        self.meta.set_text(f"{d['source']}   {datetime.fromtimestamp(ts):%Y-%m-%d %H:%M:%S}\n"
-                           f"{(d['message'] or '')[:500]}\n"
+        self.title.set_title(d["source"] or "?"); self.title.set_subtitle(f"{datetime.fromtimestamp(ts):%Y-%m-%d %H:%M:%S}")
+        self.meta.set_text(f"{(d['message'] or '')[:500]}\n"
                            f"Unit: {d['unit'] or '-'}    PID: {d['pid'] or '-'}    Boot: {boot}")
-        if not self.detail.get_visible(): GLib.idle_add(self.split_half)
-        self.detail.set_visible(True)
+        if not self.dialog_open: self.dialog.present(self); self.dialog_open = True
         self.sel = (fp, ts); self.load_log()
         self.facts.set_visible(False); self.load_facts(fp, ts, d)
 
@@ -344,12 +348,13 @@ class Window(Adw.ApplicationWindow):
 
     def show_facts(self, key, lines):
         if not lines or not self.sel or self.sel[:2] != key: return
-        self.facts_text.set_text("From systemd:\n" + "\n".join(lines)); self.facts.set_visible(True)
+        self.facts_text.set_text("\n".join(lines)); self.facts.set_visible(True)
 
-    def split_half(self):
-        """When the details open, give the event list half the height (it was squeezed to a couple of rows)."""
-        if self.paned.get_height() > 0: self.paned.set_position(self.paned.get_height() // 2)
-        return False
+    def set_log_colors(self):
+        dark = Adw.StyleManager.get_default().get_dark()
+        table = self.log.get_buffer().get_tag_table()
+        for name, light, night in (("err", "#c01c28", "#ff7b63"), ("warn", "#9a6700", "#f8e45c"), ("dim", "#77767b", "#9a9996")):
+            table.lookup(name).set_property("foreground", night if dark else light)
 
     def load_log(self):
         """(Re)load the open event's journal lines for the selected time window."""
