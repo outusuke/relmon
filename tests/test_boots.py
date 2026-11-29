@@ -40,7 +40,7 @@ assert q() == {"a": 1, "b": 0, "c": None}, q()
 assert [r[0] for r in db.execute("SELECT boot_id FROM events WHERE category='unclean'")] == ["b"]
 n = len(asked); collector.collect_boots(db); assert len(asked) == n          # verdicts are kept, not asked again
 # an unreadable journal during the re-check keeps the earlier verdict
-db.execute("DELETE FROM meta WHERE k='clean_v2'")
+db.execute("DELETE FROM meta WHERE k='clean_v3'")
 collector.subprocess.run = lambda cmd, **kw: NS(stdout=json.dumps(boots), returncode=0) if "--list-boots" in cmd else NS(stdout="", returncode=1)
 collector.collect_boots(db); assert q() == {"a": 1, "b": 0, "c": None}, q()
 print("boots ok")

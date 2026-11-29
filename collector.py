@@ -351,9 +351,18 @@ CLEAN_TEXT = {"Journal stopped", "Shutting down."}
 CLEAN_WINDOW = 120
 
 
+SYSRQ_TEXT = ("sysrq: Emergency Sync", "sysrq: Emergency Remount", "sysrq: Resetting")
+SLEEP_IN = ("PM: suspend entry", "PM: hibernation: hibernation entry")
+SLEEP_OUT = ("PM: suspend exit", "PM: hibernation: hibernation exit")
+ENDINGS = {0: ("unclean", 3, "Boot ended without a clean shutdown"),
+           2: ("change", 6, "Boot ended with a sysrq reset"),
+           3: ("unclean", 3, "Boot ended while the machine was asleep")}
+
+
 def parse_clean(out, last, window=CLEAN_WINDOW):
-    """1 if a shutdown marker is within `window` s of the boot's last entry, 0 if not, None if there was nothing to read."""
-    seen = False
+    """How a boot ended, judged from the entries within `window` s of its last one: 1 clean shutdown, 2 sysrq reset,
+    3 went to sleep and never woke, 0 none of those, None if there was nothing to read."""
+    seen = reset = asleep = False
     for line in out.splitlines():
         try:
             e = json.loads(line)
@@ -361,10 +370,19 @@ def parse_clean(out, last, window=CLEAN_WINDOW):
             continue
         seen = True
         ts = _ts(e)
-        if ts is not None and last - ts <= window and (
-                e.get("MESSAGE_ID") in CLEAN_IDS or _text(e.get("MESSAGE")).strip() in CLEAN_TEXT):
+        if ts is None or last - ts > window:
+            continue
+        text = _text(e.get("MESSAGE")).strip()
+        if e.get("MESSAGE_ID") in CLEAN_IDS or text in CLEAN_TEXT:
             return 1
-    return 0 if seen else None
+        reset = reset or text.startswith(SYSRQ_TEXT)
+        if text.startswith(SLEEP_IN):
+            asleep = True
+        elif text.startswith(SLEEP_OUT):
+            asleep = False
+    if not seen:
+        return None
+    return 2 if reset else 3 if asleep else 0
 
 
 def _clean(bid, last):
@@ -383,7 +401,7 @@ def collect_boots(db):
         boots = sorted(json.loads(out or "[]"), key=lambda b: b["first_entry"])
     except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):
         return
-    recheck = not db.execute("SELECT 1 FROM meta WHERE k='clean_v2'").fetchone()
+    recheck = not db.execute("SELECT 1 FROM meta WHERE k='clean_v3'").fetchone()
     prev = None
     for i, b in enumerate(boots):
         bid, first, last = b["boot_id"], b["first_entry"] / 1e6, b["last_entry"] / 1e6
@@ -397,16 +415,18 @@ def collect_boots(db):
         if clean is None:
             clean = old
         db.execute("INSERT OR REPLACE INTO boots VALUES(?,?,?,?,?)", (bid, first, last, kernel, clean))
-        if clean == 0:
-            _add(db, last, "unclean", 3, "system", "Boot ended without a clean shutdown", bid, {})
-        elif clean == 1 and recheck:
-            db.execute("DELETE FROM events WHERE category='unclean' AND boot_id=?", (bid,))
+        if recheck:
+            db.execute("DELETE FROM events WHERE boot_id=? AND source='system' AND category IN ('unclean','change')", (bid,))
+        if clean in ENDINGS:
+            cat, sev, msg = ENDINGS[clean]
+            fp = hashlib.sha1(f"{msg}|{bid}".encode()).hexdigest()[:16] if cat == "change" else None
+            _add(db, last, cat, sev, "system", msg, bid, {}, fp=fp)
         if kernel and prev and kernel != prev:
             msg = f"Kernel changed: {prev} -> {kernel}"
             _add(db, first, "change", 6, "kernel", msg, bid, {}, fp=hashlib.sha1(msg.encode()).hexdigest()[:16])
         prev = kernel or prev
     if recheck:
-        db.execute("INSERT OR REPLACE INTO meta VALUES('clean_v2','1')")
+        db.execute("INSERT OR REPLACE INTO meta VALUES('clean_v3','1')")
 
 
 def prune_old(db):
