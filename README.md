@@ -21,8 +21,11 @@ Needs Python 3, PyGObject, GTK 4 and libadwaita (e.g. `python3-gi`, `gir1.2-adw-
 Your user must be allowed to read the journal (group `systemd-journal`).
 
     python3 app.py                       # GUI
-    python3 collector.py [--follow]      # collect once / keep collecting
+    python3 collector.py [--follow]      # collect once / keep collecting (--interval SEC, --debug)
     python3 collector.py --report --md   # last 7 days as Markdown (also: app.py --report, --days N)
+    python3 collector.py --install       # background timer + app-menu entry (or: --install timer|menu)
+    python3 collector.py --uninstall     # remove them again
+    python3 collector.py --status        # what is enabled
 
 The setup menu in the app can enable background collection (a systemd user timer) and an app-menu entry.
 

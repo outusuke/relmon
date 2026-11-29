@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Reads journal errors + coredumps into SQLite. Run: python collector.py [--follow]"""
-import fcntl, hashlib, json, os, platform, re, shlex, subprocess, sys, threading, time
+import argparse, fcntl, hashlib, json, os, platform, re, shlex, subprocess, sys, threading, time
 from collections import namedtuple
 from datetime import datetime
+import integration
 from core import report, connect, fingerprint, prune, retention_cutoff, new_alerts, classify, parse_failed, DB_PATH, RETENTION_DAYS
 
+TARGETS = ("timer", "menu", "all")
 LOCK_PATH = os.path.join(os.path.dirname(DB_PATH), "collect.lock")
 
 
@@ -414,31 +416,97 @@ def debug(db):
     print("events by category:", db.execute("SELECT category, COUNT(*) FROM events GROUP BY category").fetchall())
 
 
-def main_report(argv):
-    """--report [--md] [--days N]: print the summary from the database (no collection, no GTK)."""
-    days = 7
-    if "--days" in argv:
-        try:
-            days = max(1, min(90, int(argv[argv.index("--days") + 1])))
-        except (IndexError, ValueError):
-            print("--days needs a number (1-90)", file=sys.stderr); return 2
-    print(report(connect(), days, md="--md" in argv), end="")
+def _days(s):
+    try:
+        return max(1, min(90, int(s)))
+    except ValueError:
+        raise argparse.ArgumentTypeError("needs a number (1-90)")
+
+
+def _seconds(s):
+    try:
+        n = int(s)
+    except ValueError:
+        n = 0
+    if n < 5:
+        raise argparse.ArgumentTypeError("needs a number of seconds (5 or more)")
+    return n
+
+
+def make_parser():
+    ap = argparse.ArgumentParser(description="Collect journal errors, coredumps and failed units into the relmon database.")
+    ap.add_argument("--follow", action="store_true", help="keep collecting until interrupted")
+    ap.add_argument("--interval", type=_seconds, default=60, metavar="SEC", help="seconds between passes with --follow (default 60)")
+    ap.add_argument("--debug", action="store_true", help="print journal, boot and category diagnostics after collecting")
+    ap.add_argument("--md", action="store_true", help="with --report: Markdown output")
+    ap.add_argument("--days", type=_days, default=7, metavar="N", help="with --report: days to cover, 1-90 (default 7)")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--report", action="store_true", help="print the summary from the database instead of collecting")
+    mode.add_argument("--status", action="store_true", help="show whether background collection and the app-menu entry are enabled")
+    for name, verb in (("install", "enable"), ("uninstall", "disable")):
+        mode.add_argument(f"--{name}", nargs="?", const="all", choices=TARGETS, metavar="{timer,menu,all}",
+                          help=f"{verb} background collection (timer), the app-menu entry, or all (default)")
+    return ap
+
+
+def main_setup(args):
+    on = bool(args.install)
+    what = args.install or args.uninstall
+    code = 0
+    for target, name, fn in (("timer", "background collection", integration.set_background),
+                             ("menu", "app-menu entry", integration.set_menu_entry)):
+        if what not in (target, "all"):
+            continue
+        err = fn(on)
+        if err:
+            print(f"{name}: {err}", file=sys.stderr)
+            code = 1
+        else:
+            print(f"{name}: {'enabled' if on else 'disabled'}")
+    return code
+
+
+def main_status():
+    for name, on in (("background collection", integration.background_enabled()),
+                     ("app-menu entry", integration.menu_entry_enabled())):
+        print(f"{name}: {'enabled' if on else 'disabled'}")
     return 0
 
 
-if __name__ == "__main__":
-    if "--report" in sys.argv:
-        sys.exit(main_report(sys.argv))
+def _pass(db):
+    try:
+        run_once(db, notify=True)
+    except Exception as e:
+        print(f"collector: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def main(argv=None):
+    args = make_parser().parse_args(argv)
+    if args.report:
+        print(report(connect(), args.days, md=args.md), end="")
+        return 0
+    if args.install or args.uninstall:
+        return main_setup(args)
+    if args.status:
+        return main_status()
     db = connect()
-    run_once(db, notify=True)   # timer / command line: notify; the app window does not
-    if "--debug" in sys.argv:
+    code = _pass(db)   # timer / command line: notify; the app window does not
+    if args.debug:
         debug(db)
     try:
-        while "--follow" in sys.argv:
-            time.sleep(60)
-            try:
-                run_once(db, notify=True)
-            except Exception as e:
-                print(f"collector: {e}", file=sys.stderr)
+        while args.follow:
+            time.sleep(args.interval)
+            _pass(db)
     except KeyboardInterrupt:
         pass
+    return code
+
+
+def main_report(argv):
+    return main(argv[1:])
+
+
+if __name__ == "__main__":
+    sys.exit(main())
