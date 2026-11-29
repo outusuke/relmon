@@ -183,9 +183,18 @@ def coredump_info(pid, ts, run=subprocess.run):
     return coredump_lines(r.stdout or "") if r.returncode == 0 else []
 
 
-SIGNAL_MEANING = {"SIGSEGV": "invalid memory access", "SIGABRT": "the program aborted itself after a failed check",
-                  "SIGBUS": "bad memory access",
-                  "SIGTRAP": "a breakpoint or trap instruction, usually the program stopping itself after a failed internal check", "SIGFPE": "invalid arithmetic", "SIGILL": "invalid CPU instruction"}
+SIGNAL_MEANING = {
+    "SIGSEGV": "invalid memory access",
+    "SIGABRT": "the program aborted itself after a failed check",
+    "SIGBUS": "bad memory access",
+    "SIGFPE": "invalid arithmetic",
+    "SIGILL": "invalid CPU instruction",
+    "SIGTRAP": "a breakpoint or trap instruction, usually the program stopping itself after a failed internal check",
+    "SIGSYS": "a blocked or invalid system call, often a sandbox rule stopping the program",
+    "SIGQUIT": "the program was told to quit and dump core, by a person or another program",
+    "SIGXCPU": "the program used more CPU time than its limit allowed",
+    "SIGXFSZ": "the program tried to write a file larger than its size limit",
+}
 FRAME_RE = re.compile(r"#\d+\s+0x[0-9a-f]+\s+(\S+)\s+\((\S+)\s*\+")
 ERRNO_RE = re.compile(r"(?:error|errno|err|ret|rc|returned|failed with)\W{0,3}(-\d{1,3})\b", re.I)
 
@@ -199,7 +208,9 @@ def crash_summary(frames, exe, sig):
     (func, mod), own = stack[0], next((f for f, m in stack if m == app), None)
     why = SIGNAL_MEANING.get((sig or "").split(" ")[0])
     fn = lambda f: "" if f == "n/a" else f" ({f})"
-    if mod == app:
+    if mod == "n/a":
+        where = f"{app} crashed, but its top stack frame could not be read, so where is unknown"
+    elif mod == app:
         where = f"{app} crashed in its own code{fn(func)}"
     elif own:
         where = f"{app} crashed inside the library {mod}{fn(func)} while running its own code{fn(own)}; " \

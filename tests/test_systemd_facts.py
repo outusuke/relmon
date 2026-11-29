@@ -113,6 +113,11 @@ assert crash_summary(STRIPPED, "/opt/google/chrome/chrome", "SIGTRAP (5): Trace/
     "In plain words: chrome crashed in its own code (a breakpoint or trap instruction, usually the program stopping itself after a failed internal check)."]
 r = crash_summary(["  #0  0x1 n/a (libfoo.so.1 + 0x1)", "  #1  0x2 main (app + 0x2)"], "/usr/bin/app", None)[0]
 assert r.startswith("In plain words: app crashed inside the library libfoo.so.1 while running its own code (main);") and "n/a" not in r
+assert {"SIGABRT", "SIGBUS", "SIGFPE", "SIGILL", "SIGQUIT", "SIGSEGV", "SIGSYS", "SIGTRAP", "SIGXCPU", "SIGXFSZ"} <= set(collector.SIGNAL_MEANING)
+assert crash_summary(STRIPPED, "/usr/bin/app", "SIGSYS (31): Bad system call")[0].endswith("(a blocked or invalid system call, often a sandbox rule stopping the program).")
+assert crash_summary(STRIPPED, "/opt/google/chrome/chrome", "SIGKILL (9): Killed")[0].endswith("in its own code.")
+assert crash_summary(["  #0  0x00007f53ee8f1cec n/a (n/a + 0x0)"], "/usr/bin/gnome-shell", "SIGABRT (6): Aborted") == [
+    "In plain words: gnome-shell crashed, but its top stack frame could not be read, so where is unknown (the program aborted itself after a failed check)."]
 assert crash_summary([], "/usr/bin/x", None) == [] and crash_summary(FR, None, None) == []
 
 RPM = "gnome-usage-48.0-9.fc45\tUsage monitor\t1700000000\n"
