@@ -29,7 +29,7 @@ assert not collector.from_container({"SYSLOG_IDENTIFIER": "sudo"}) and not colle
 db = connect(os.path.join(tempfile.mkdtemp(), "t.db"))
 lines = [entry("sudo", "pam failure", "c1"), entry("strange_sammet", "boom 1", "c2", CONTAINER_NAME="strange_sammet"),
          entry("podman_app", "boom 2", "c3", CONTAINER_ID="0123456789ab")]
-collector._journal = lambda args: "\n".join(lines)
+collector._journal = lambda args: iter(lines)
 collector.collect_journal(db)
 assert [r[0] for r in db.execute("SELECT source FROM events")] == ["sudo"]
 assert db.execute("SELECT v FROM meta WHERE k='cursor'").fetchone()[0] == "c3"

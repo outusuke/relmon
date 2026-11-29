@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Reads journal errors + coredumps into SQLite. Run: python collector.py [--follow]"""
-import fcntl, hashlib, json, os, platform, re, shlex, subprocess, sys, time
+import fcntl, hashlib, json, os, platform, re, shlex, subprocess, sys, threading, time
 from collections import namedtuple
 from datetime import datetime
 from core import report, connect, fingerprint, prune, retention_cutoff, new_alerts, classify, parse_failed, DB_PATH, RETENTION_DAYS
@@ -14,13 +14,29 @@ def _add(db, ts, cat, sev, src, msg, boot, raw, fp=None):
                (ts, cat, sev, src, msg, fp or fingerprint(src, msg), boot or "", json.dumps(raw)))   # '' not NULL: UNIQUE ignores NULLs
 
 
-def _journal(args):
+class JournalError(Exception):
+    pass
+
+
+def _journal(args):   # streamed, so a long journal never sits in memory
     try:
-        r = subprocess.run(["journalctl", "-p", "3", "-o", "json", "--no-pager"] + args,
-                           capture_output=True, text=True, timeout=120)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    return r.stdout if r.returncode == 0 else None
+        p = subprocess.Popen(["journalctl", "-p", "3", "-o", "json", "--no-pager"] + args,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    except OSError:
+        raise JournalError
+    timer = threading.Timer(120, p.kill)
+    timer.start()
+    try:
+        yield from p.stdout
+        rc = p.wait()
+    finally:
+        timer.cancel()
+        p.stdout.close()
+        if p.poll() is None:
+            p.kill()
+            p.wait()
+    if rc != 0:
+        raise JournalError
 
 
 GENERIC_UNITS = {"init.scope", "system.slice", "user.slice", "-.slice"}   # name nothing in particular
@@ -195,35 +211,28 @@ def purge_containers(db):
     fingerprint, boot); nothing is guessed from names. If the journal cannot be read, it is retried next run."""
     if db.execute("SELECT 1 FROM meta WHERE k='purged_containers'").fetchone():
         return
-    out = _journal(["--since", f"{RETENTION_DAYS} days ago"])
-    if out is None:
+    try:
+        for line in _journal(["--since", f"{RETENTION_DAYS} days ago"]):
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if not from_container(e):
+                continue
+            ts = _ts(e)
+            if ts is None:
+                continue
+            src, msg = _src_msg(e)
+            db.execute("DELETE FROM events WHERE ts=? AND fingerprint=? AND boot_id=?",
+                       (ts, fingerprint(src, msg), e.get("_BOOT_ID") or ""))
+    except JournalError:
         return
-    for line in out.splitlines():
-        try:
-            e = json.loads(line)
-        except ValueError:
-            continue
-        if not from_container(e):
-            continue
-        ts = _ts(e)
-        if ts is None:
-            continue
-        src, msg = _src_msg(e)
-        db.execute("DELETE FROM events WHERE ts=? AND fingerprint=? AND boot_id=?",
-                   (ts, fingerprint(src, msg), e.get("_BOOT_ID") or ""))
     db.execute("INSERT OR REPLACE INTO meta VALUES('purged_containers','1')")
 
 
-def collect_journal(db):
-    purge_containers(db)
-    cur = db.execute("SELECT v FROM meta WHERE k='cursor'").fetchone()
-    out = _journal(["--after-cursor", cur[0]]) if cur else None
-    if out is None:  # first run, or saved cursor is gone (journal rotated); duplicates are ignored by UNIQUE
-        out = _journal(["--since", f"{RETENTION_DAYS} days ago"])
-    if out is None:
-        return
+def _ingest(db, lines):
     last = None
-    for line in out.splitlines():
+    for line in lines:
         try:
             e = json.loads(line)
         except ValueError:
@@ -239,6 +248,22 @@ def collect_journal(db):
         cat = classify(msg, e.get("_TRANSPORT"), "UNIT_RESULT" in e or "JOB_RESULT" in e)
         _add(db, ts, cat, _prio(e), src, msg, e.get("_BOOT_ID"),
              {k: v for k, v in e.items() if k.startswith(("_SYSTEMD", "_PID", "UNIT"))})
+    return last
+
+
+def collect_journal(db):
+    purge_containers(db)
+    cur = db.execute("SELECT v FROM meta WHERE k='cursor'").fetchone()
+    # first run, or saved cursor is gone (journal rotated); duplicates are ignored by UNIQUE
+    attempts = ([["--after-cursor", cur[0]]] if cur else []) + [["--since", f"{RETENTION_DAYS} days ago"]]
+    for args in attempts:
+        try:
+            last = _ingest(db, _journal(args))
+            break
+        except JournalError:
+            continue
+    else:
+        return
     if last:
         db.execute("INSERT OR REPLACE INTO meta VALUES('cursor',?)", (last,))
 
