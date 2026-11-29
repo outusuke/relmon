@@ -14,9 +14,14 @@ for name, t, exe in (("ccpp-1", TS + 5, "/usr/bin/firefox"), ("ccpp-2", TS + 5, 
 put("abrt", "ccpp-1", "package", text="firefox-130.0-1.fc41\n"); put("abrt", "ccpp-1", "count", text="3\n")
 put("abrt", "ccpp-1", "backtrace", text="Thread 1\n#0  0x1 in raise ()\n#1  0x2 in abort ()\n")
 put("abrt", "junk", "time", text="not a number\n")
+put("abrt", "plain", "time", text=f"{int(TS)}\n"); put("abrt", "plain", "executable", text="/usr/bin/plain\n")
+put("abrt", "plain", "reason", text="plain killed by SIGSEGV\n"); put("abrt", "plain", "count", text="1\n")
 r = abrt_reports("/usr/bin/firefox", TS, [os.path.join(tmp, "abrt")])
 assert r[0] == "ABRT: firefox killed by SIGSEGV" and "Package: firefox-130.0-1.fc41" in r and "Occurrences: 3" in r
 assert "Backtrace:" in r and "#1  0x2 in abort ()" in r and r[-1].endswith("ccpp-1")      # right exe and time, not the others
+assert abrt_reports("/usr/bin/plain", TS, [os.path.join(tmp, "abrt")]) == []                 # nothing beyond what systemd shows
+put("abrt", "plain", "count", text="4\n")
+assert abrt_reports("/usr/bin/plain", TS, [os.path.join(tmp, "abrt")])[:2] == ["ABRT: plain killed by SIGSEGV", "Occurrences: 4"]
 assert abrt_reports("/usr/bin/none", TS, [os.path.join(tmp, "abrt")]) == [] and abrt_reports("/x", TS, ["/nonexistent"]) == []
 
 CRASH = """ProblemType: Crash

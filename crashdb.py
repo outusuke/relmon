@@ -33,11 +33,12 @@ def abrt_reports(exe, ts, dirs=ABRT_DIRS):
                     continue
             except ValueError:
                 continue
-            out = [f"ABRT: {_read(os.path.join(d, 'reason')) or os.path.basename(d)}"]
-            for key, label in (("package", "Package"), ("count", "Occurrences")):
-                if v := _read(os.path.join(d, key)):
-                    out.append(f"{label}: {v}")
+            pkg, count = _read(os.path.join(d, "package")), _read(os.path.join(d, "count"))
             frames = [l for l in _read(os.path.join(d, "backtrace")).splitlines() if l.startswith("#")][:5]
+            if not (pkg or frames or (count.isdigit() and int(count) > 1)):
+                return []   # the reason and path alone repeat what systemd already shows
+            out = [f"ABRT: {_read(os.path.join(d, 'reason')) or os.path.basename(d)}"]
+            out += ([f"Package: {pkg}"] if pkg else []) + ([f"Occurrences: {count}"] if count.isdigit() and int(count) > 1 else [])
             return out + (["Backtrace:"] + frames if frames else []) + [f"Report: {d}"]
     return [f"ABRT keeps reports in {b}, but this user can't read it" for b in blocked]
 
