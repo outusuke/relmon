@@ -184,7 +184,8 @@ def coredump_info(pid, ts, run=subprocess.run):
 
 
 SIGNAL_MEANING = {"SIGSEGV": "invalid memory access", "SIGABRT": "the program aborted itself after a failed check",
-                  "SIGBUS": "bad memory access", "SIGFPE": "invalid arithmetic", "SIGILL": "invalid CPU instruction"}
+                  "SIGBUS": "bad memory access",
+                  "SIGTRAP": "a breakpoint or trap instruction, usually the program stopping itself after a failed internal check", "SIGFPE": "invalid arithmetic", "SIGILL": "invalid CPU instruction"}
 FRAME_RE = re.compile(r"#\d+\s+0x[0-9a-f]+\s+(\S+)\s+\((\S+)\s*\+")
 ERRNO_RE = re.compile(r"(?:error|errno|err|ret|rc|returned|failed with)\W{0,3}(-\d{1,3})\b", re.I)
 
@@ -197,13 +198,14 @@ def crash_summary(frames, exe, sig):
         return []
     (func, mod), own = stack[0], next((f for f, m in stack if m == app), None)
     why = SIGNAL_MEANING.get((sig or "").split(" ")[0])
+    fn = lambda f: "" if f == "n/a" else f" ({f})"
     if mod == app:
-        where = f"{app} crashed in its own code ({func})"
+        where = f"{app} crashed in its own code{fn(func)}"
     elif own:
-        where = f"{app} crashed inside the library {mod} ({func}) while running its own code ({own}); " \
+        where = f"{app} crashed inside the library {mod}{fn(func)} while running its own code{fn(own)}; " \
                 f"usually the app handed the library something invalid, so the bug is most likely in {app}"
     else:
-        where = f"{app} crashed inside {mod} ({func}), with none of its own code in the top of the stack"
+        where = f"{app} crashed inside {mod}{fn(func)}, with none of its own code in the top of the stack"
     return [f"In plain words: {where}" + (f" ({why})." if why else ".")]
 
 

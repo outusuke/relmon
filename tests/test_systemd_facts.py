@@ -108,6 +108,11 @@ r = crash_summary(FR, "/usr/bin/gnome-usage", "SIGSEGV (11): Segmentation fault"
 assert len(r) == 1 and "inside the library libglib-2.0.so.0 (g_str_hash) while running its own code (usage_get_default)" in r[0]
 assert "most likely in gnome-usage" in r[0] and r[0].endswith("(invalid memory access).")
 assert "in its own code (usage_get_default)" in crash_summary(FR[1:], "/usr/bin/gnome-usage", None)[0]
+STRIPPED = ["  #0  0x000055a09c69f49a n/a (chrome + 0xc74449a)", "  #1  0x000055a095f093e5 n/a (chrome + 0x5fae3e5)"]
+assert crash_summary(STRIPPED, "/opt/google/chrome/chrome", "SIGTRAP (5): Trace/breakpoint trap") == [
+    "In plain words: chrome crashed in its own code (a breakpoint or trap instruction, usually the program stopping itself after a failed internal check)."]
+r = crash_summary(["  #0  0x1 n/a (libfoo.so.1 + 0x1)", "  #1  0x2 main (app + 0x2)"], "/usr/bin/app", None)[0]
+assert r.startswith("In plain words: app crashed inside the library libfoo.so.1 while running its own code (main);") and "n/a" not in r
 assert crash_summary([], "/usr/bin/x", None) == [] and crash_summary(FR, None, None) == []
 
 RPM = "gnome-usage-48.0-9.fc45\tUsage monitor\t1700000000\n"
