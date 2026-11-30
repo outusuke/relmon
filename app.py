@@ -10,7 +10,8 @@ from datetime import date, datetime
 from gi.repository import Adw, Gtk, GLib, Gdk, PangoCairo
 from core import (connect, daily_scores, score_inputs, mute, unmute, muted_rows, event_detail, event_markdown,
                   boot_label, bar_index, label_step, day_label, score_tooltip, kernel_report, kernel_boots, list_events, PAGE, app_trends, trend_line,
-                  score_rgb, step_index, chart_summary, category_counts, chart_header, usual_events, USUAL_DAYS, explain_text)
+                  score_rgb, step_index, chart_summary, category_counts, chart_header, usual_events, USUAL_DAYS, explain_text,
+                  pop_alert)
 
 VERSION = "0.1.0"
 REPO = "https://github.com/outusuke/relmon"
@@ -167,6 +168,11 @@ class Window(Adw.ApplicationWindow):
         side.select_row(side.get_row_at_index(0))
         self.refresh()
         GLib.timeout_add_seconds(60, self.tick)
+
+    def open_alert(self):
+        """Show the problem a clicked notification announced."""
+        alert = pop_alert(self.db)
+        if alert: self.show_detail(*alert)
 
     def tick(self):
         """Redraw when the date rolls over while the window stays open."""
@@ -529,7 +535,11 @@ class Window(Adw.ApplicationWindow):
 class App(Adw.Application):
     def __init__(self):
         super().__init__(application_id="io.github.outusuke.RelMon")
-        self.connect("activate", lambda a: Window(a).present())
+        self.connect("activate", self.on_activate)
+
+    def on_activate(self, _):
+        win = self.props.active_window or Window(self)
+        win.present(); win.open_alert()
 
 
 if __name__ == "__main__":

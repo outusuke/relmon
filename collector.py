@@ -4,7 +4,7 @@ import argparse, errno, fcntl, hashlib, json, os, platform, re, shlex, signal, s
 from collections import namedtuple
 from datetime import datetime
 import crashdb, integration
-from core import report, connect, fingerprint, prune, retention_cutoff, new_alerts, classify, parse_failed, DB_PATH, RETENTION_DAYS, NUM_RE
+from core import report, connect, fingerprint, prune, retention_cutoff, new_alerts, newest_alert, classify, parse_failed, DB_PATH, RETENTION_DAYS, NUM_RE
 
 TARGETS = ("timer", "menu", "all")
 LOCK_PATH = os.path.join(os.path.dirname(DB_PATH), "collect.lock")
@@ -695,12 +695,15 @@ def prune_old(db):
     prune(db)
 
 
+DESKTOP_ID = integration.DESKTOP.removesuffix(".desktop")   # lets the shell open the app when the popup is clicked
+
+
 def send_desktop(summary, body, run=subprocess.run):
     """Desktop notification over D-Bus with busctl (ships with systemd). True if it was delivered."""
     try:
         r = run(["busctl", "--user", "call", "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
                  "org.freedesktop.Notifications", "Notify", "susssasa{sv}i", "Reliability Monitor", "0",
-                 "dialog-warning", summary, body, "0", "0", "--", "-1"], capture_output=True, text=True, timeout=10)
+                 "dialog-warning", summary, body, "2", "default", "Open", "1", "desktop-entry", "s", DESKTOP_ID, "--", "-1"], capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return False
     return r.returncode == 0
@@ -711,8 +714,15 @@ def notify_new(db, send=None):
     (the app window collects too, and you are already looking at it)."""
     prev = db.execute("SELECT v FROM meta WHERE k='notified'").fetchone()
     msg = new_alerts(db)
-    if msg and send and send(*msg) is False and prev:
-        db.execute("INSERT OR REPLACE INTO meta VALUES('notified',?)", prev); db.commit()   # not delivered: retry next pass
+    if not (msg and send):
+        return
+    if send(*msg) is False:
+        if prev:
+            db.execute("INSERT OR REPLACE INTO meta VALUES('notified',?)", prev); db.commit()   # not delivered: retry next pass
+        return
+    top = newest_alert(db, prev[0] if prev else 0)
+    if top:
+        db.execute("INSERT OR REPLACE INTO meta VALUES('alert',?)", (f"{top[0]} {top[1]!r}",)); db.commit()
 
 
 def run_once(db, lock_path=LOCK_PATH, notify=False):

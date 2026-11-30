@@ -37,12 +37,21 @@ assert got == [("1 new reliability problem", "b: b crashed")]
 add("crash", "c", "c crashed"); collector.notify_new(db, lambda *m: False)
 got = []; collector.notify_new(db, lambda *m: got.append(m))
 assert got == [("1 new reliability problem", "c: c crashed")]
+# a delivered alert is remembered once for the click; a failed send leaves nothing, stale ones are dropped
+db.execute("DELETE FROM meta WHERE k='alert'"); db.commit()
+t = now - 3; add("crash", "d", "d crashed", t); collector.notify_new(db, lambda *m: True)
+assert pop_alert(db) == (fingerprint("d", "d crashed"), t) and pop_alert(db) is None
+add("crash", "e", "e crashed"); collector.notify_new(db, lambda *m: False)
+assert pop_alert(db) is None
+add("crash", "f", "f crashed"); collector.notify_new(db, lambda *m: True)
+assert pop_alert(db, now + 2 * 86400) is None
 # send_desktop: busctl argv, success/failure/missing
 seen = []
 def ok(cmd, **kw): seen.append(cmd); return NS(returncode=0)
 assert collector.send_desktop("S", "B", ok) is True
 assert seen[0][:2] == ["busctl", "--user"] and "susssasa{sv}i" in seen[0]
-assert seen[0][seen[0].index("S"):] == ["S", "B", "0", "0", "--", "-1"]   # busctl takes a bare -1 for an option
+assert seen[0][seen[0].index("S"):] == ["S", "B", "2", "default", "Open", "1", "desktop-entry", "s",
+                                        "io.github.outusuke.RelMon", "--", "-1"]   # busctl takes a bare -1 for an option
 assert collector.send_desktop("S", "B", lambda c, **k: NS(returncode=1)) is False
 def missing(c, **k): raise FileNotFoundError("busctl")
 assert collector.send_desktop("S", "B", missing) is False
