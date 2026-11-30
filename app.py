@@ -3,7 +3,7 @@
 import sys
 if {"--report", "--install", "--uninstall", "--status", "--doctor"} & set(sys.argv):   # headless: never touches GTK
     import collector; sys.exit(collector.main(sys.argv[1:]))
-import gi, threading
+import gi, shlex, threading
 import collector, integration
 gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1"); gi.require_version("PangoCairo", "1.0")
 from datetime import date, datetime
@@ -112,10 +112,18 @@ class Window(Adw.ApplicationWindow):
         self.facts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, visible=False)
         self.facts.append(Gtk.Label(label="Details from this machine", xalign=0, css_classes=["caption-heading"]))
         self.facts.append(self.facts_text)
+        self.diag_cmds = []
+        self.diag_note = Gtk.Label(xalign=0, wrap=True, css_classes=["caption", "dim-label"])
+        self.diag_btn = Gtk.Button(label="Run check", halign=Gtk.Align.START)
+        self.diag_btn.connect("clicked", self.run_diag)
+        self.diag_text = Gtk.Label(xalign=0, wrap=True, selectable=True, visible=False, css_classes=["caption", "monospace"])
+        self.diag = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, visible=False)
+        self.diag.append(Gtk.Label(label="Current state of this machine", xalign=0, css_classes=["caption-heading"]))
+        for w in (self.diag_note, self.diag_btn, self.diag_text): self.diag.append(w)
         self.warn_mark = None
         self.cur = None   # (detail dict, ts, journal lines or None) of the open event
         info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_start=12, margin_end=12, margin_top=12, margin_bottom=12)
-        info.append(self.meta); info.append(self.facts)
+        info.append(self.meta); info.append(self.facts); info.append(self.diag)
         card = Gtk.Box(css_classes=["card"], margin_start=12, margin_end=12, margin_top=12); card.append(info)
         summary = Gtk.ScrolledWindow(child=card, propagate_natural_height=True, max_content_height=300,
                                      hscrollbar_policy=Gtk.PolicyType.NEVER)
@@ -349,6 +357,10 @@ class Window(Adw.ApplicationWindow):
         if not self.dialog_open: self.dialog.present(self); self.dialog_open = True
         self.sel = (fp, ts); self.load_log()
         self.facts.set_visible(False); self.load_facts(fp, ts, d)
+        self.diag_cmds = collector.diagnostic_commands(d)
+        self.diag.set_visible(bool(self.diag_cmds)); self.diag_text.set_visible(False)
+        self.diag_btn.set_label("Run check"); self.diag_btn.set_sensitive(True)
+        self.diag_note.set_text("Runs, read-only: " + ", ".join(shlex.join(c) for c in self.diag_cmds))
 
     def load_facts(self, fp, ts, d):
         def work():
@@ -358,6 +370,18 @@ class Window(Adw.ApplicationWindow):
     def show_facts(self, key, lines):
         if not lines or not self.sel or self.sel[:2] != key: return
         self.facts_text.set_text("\n".join(lines)); self.facts.set_visible(True)
+
+    def run_diag(self, btn):
+        key, cmds = self.sel[:2], self.diag_cmds
+        btn.set_sensitive(False); btn.set_label("Checking...")
+        def work():
+            GLib.idle_add(self.show_diag, key, collector.run_diagnostics(cmds))
+        threading.Thread(target=work, daemon=True).start()
+
+    def show_diag(self, key, text):
+        if not self.sel or self.sel[:2] != key: return
+        self.diag_text.set_text(text or "Nothing to show: those commands are not installed or printed nothing.")
+        self.diag_text.set_visible(True); self.diag_btn.set_label("Run again"); self.diag_btn.set_sensitive(True)
 
     def set_log_colors(self):
         dark = Adw.StyleManager.get_default().get_dark()

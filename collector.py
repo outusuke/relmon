@@ -364,6 +364,55 @@ def systemd_facts(d, ts, run=subprocess.run):
     return out
 
 
+USB_RE = re.compile(r"\busb\b|\b[xeu]hci")
+NET_RE = re.compile(r"networkmanager|\b(wlp|enp|wlan|eth)\d|\bwifi\b|link is (up|down)|\bcarrier\b")
+DIAG_LINES = 40
+
+
+def diagnostic_commands(d):
+    """Read-only commands that show the current state behind an event (an event_detail() dict), as argv lists.
+    Nothing from the journal reaches a shell: units are passed as a single argument and never start with a dash."""
+    msg, cat = d.get("message") or "", d.get("category")
+    low = msg.lower()
+    units = [u for u in UNIT_RE.findall(msg) + [d.get("unit") or ""] if u and not u.startswith("-") and u not in GENERIC_UNITS]
+    cmds = [["systemctl", "status", "--no-pager", "-n", "10", units[0]]] if units else []
+    if USB_RE.search(low):
+        cmds += [["lsusb", "-t"], ["lsusb"]]
+    if cat == "disk":
+        cmds += [["lsblk", "-o", "NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS"], ["df", "-h", "-x", "tmpfs", "-x", "devtmpfs"]]
+    if cat == "gpu":
+        cmds += [["lspci", "-nnk", "-d", f"::{c}"] for c in ("0300", "0302", "0380")]
+    if cat == "thermal":
+        cmds.append(["sensors"])
+    if cat == "oom":
+        cmds += [["free", "-h"], ["ps", "-eo", "pid,rss,comm", "--sort=-rss"]]
+    if NET_RE.search(low):
+        cmds += [["nmcli", "device", "status"], ["ip", "-br", "link"]]
+    if cat in ("hardware", "hang"):
+        cmds.append(["lspci", "-k"])
+    return cmds
+
+
+def run_diagnostics(cmds, run=subprocess.run):
+    """What the commands print right now, as one text. Commands that are not installed or print nothing are left out."""
+    out = []
+    for argv in cmds:
+        try:
+            r = run(argv, capture_output=True, text=True, timeout=10)
+            if argv[0] == "systemctl" and r.returncode == 4:   # not a system unit
+                argv = [argv[0], "--user", *argv[1:]]
+                r = run(argv, capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        lines = ANSI_RE.sub("", r.stdout or "").rstrip().splitlines()
+        if not lines:
+            continue
+        out += ["$ " + shlex.join(argv)] + lines[:DIAG_LINES]
+        out += [f"... {len(lines) - DIAG_LINES} more lines"] if len(lines) > DIAG_LINES else []
+        out.append("")
+    return "\n".join(out).strip()
+
+
 def related_terms(d):
     """What ties journal lines to an event dict: (name stems, pid). Units named in the message count too
     ("Failed to start foo.service" -> "foo"). PID 1 (systemd) and generic sources are ignored: they match everything."""
