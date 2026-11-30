@@ -57,7 +57,9 @@ class Window(Adw.ApplicationWindow):
                 row.set_header(None)
         side.set_header_func(section)
         side.connect("row-selected", lambda _, r: r and self.set_cat(r.key))
-        side_page = Adw.NavigationPage(title="Categories", child=Adw.ToolbarView(content=side))
+        # scrolled so the 18 rows don't set the window's minimum height
+        side_page = Adw.NavigationPage(title="Categories", child=Adw.ToolbarView(
+            content=Gtk.ScrolledWindow(child=side, hscrollbar_policy=Gtk.PolicyType.NEVER)))
         side_page.get_child().add_top_bar(Adw.HeaderBar())
         # content: score chart + event list
         self.chart_title = Gtk.Label(xalign=0, css_classes=["heading"], margin_start=12, margin_end=12, margin_top=10)
