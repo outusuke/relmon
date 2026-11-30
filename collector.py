@@ -700,7 +700,7 @@ def send_desktop(summary, body, run=subprocess.run):
     try:
         r = run(["busctl", "--user", "call", "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
                  "org.freedesktop.Notifications", "Notify", "susssasa{sv}i", "Reliability Monitor", "0",
-                 "dialog-warning", summary, body, "0", "0", "-1"], capture_output=True, text=True, timeout=10)
+                 "dialog-warning", summary, body, "0", "0", "--", "-1"], capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return False
     return r.returncode == 0
@@ -709,9 +709,10 @@ def send_desktop(summary, body, run=subprocess.run):
 def notify_new(db, send=None):
     """Announce new panics/crashes through send(summary, body). send=None only moves the marker
     (the app window collects too, and you are already looking at it)."""
+    prev = db.execute("SELECT v FROM meta WHERE k='notified'").fetchone()
     msg = new_alerts(db)
-    if msg and send:
-        send(*msg)
+    if msg and send and send(*msg) is False and prev:
+        db.execute("INSERT OR REPLACE INTO meta VALUES('notified',?)", prev); db.commit()   # not delivered: retry next pass
 
 
 def run_once(db, lock_path=LOCK_PATH, notify=False):
