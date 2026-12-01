@@ -325,7 +325,7 @@ def systemd_facts(d, ts, run=subprocess.run):
         subject, docs, body = cat
         out += [subject] + ([body] if body else [])
     if res := e.get("UNIT_RESULT") or e.get("JOB_RESULT"):
-        out.append(f"Result: {res}")
+        out.append(f"Result: {res}" + (f" ({RESULT_TEXT[res]})" if res in RESULT_TEXT else ""))
     if code := ", ".join(x for x in (e.get("EXIT_CODE"), e.get("EXIT_STATUS") and f"status {e['EXIT_STATUS']}") if x):
         out.append(f"Exit: {code}")
     raw = d.get("raw") or {}
@@ -364,6 +364,11 @@ def systemd_facts(d, ts, run=subprocess.run):
     return out
 
 
+RESULT_TEXT = {"exit-code": "the program exited with an error code", "signal": "the program was killed by a signal",
+               "core-dump": "the program crashed", "timeout": "it did not start or stop in time",
+               "watchdog": "it stopped answering its watchdog", "oom-kill": "it was killed because memory ran out",
+               "start-limit-hit": "it was restarted too often in a short time, so systemd stopped trying",
+               "resources": "it failed for lack of resources", "dependency": "a unit it depends on failed"}
 USB_PORT_RES = (re.compile(r"\busb (\d+)-([\d.]+)-port(\d+)"), re.compile(r"\busb usb(\d+)-port(\d+)"),
                 re.compile(r"\busb (\d+)-([\d.]+)[: ]"))
 USB_FAIL_RE = re.compile(r"unable to enumerate|not accepting address|device descriptor read")

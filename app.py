@@ -11,7 +11,7 @@ from gi.repository import Adw, Gtk, GLib, Gdk, PangoCairo
 from core import (connect, daily_scores, score_inputs, mute, unmute, muted_rows, event_detail, event_markdown,
                   boot_label, bar_index, label_step, day_label, score_tooltip, kernel_report, kernel_boots, list_events, PAGE, app_trends, trend_line,
                   score_rgb, step_index, chart_summary, category_counts, chart_header, usual_events, USUAL_DAYS, explain_text,
-                  pop_alert)
+                  pop_alert, event_history, history_lines)
 
 VERSION = "0.1.0"
 REPO = "https://github.com/outusuke/relmon"
@@ -112,6 +112,10 @@ class Window(Adw.ApplicationWindow):
         self.facts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, visible=False)
         self.facts.append(Gtk.Label(label="Details from this machine", xalign=0, css_classes=["caption-heading"]))
         self.facts.append(self.facts_text)
+        self.history_text = Gtk.Label(xalign=0, wrap=True, selectable=True, css_classes=["caption"])
+        self.history = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, visible=False)
+        self.history.append(Gtk.Label(label="History on this machine", xalign=0, css_classes=["caption-heading"]))
+        self.history.append(self.history_text)
         self.diag_steps = []
         self.diag_note = Gtk.Label(xalign=0, wrap=True, css_classes=["caption", "dim-label"])
         self.diag_btn = Gtk.Button(label="Run check", halign=Gtk.Align.START)
@@ -123,7 +127,7 @@ class Window(Adw.ApplicationWindow):
         self.warn_mark = None
         self.cur = None   # (detail dict, ts, journal lines or None) of the open event
         info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_start=12, margin_end=12, margin_top=12, margin_bottom=12)
-        info.append(self.meta); info.append(self.facts); info.append(self.diag)
+        info.append(self.meta); info.append(self.history); info.append(self.facts); info.append(self.diag)
         card = Gtk.Box(css_classes=["card"], margin_start=12, margin_end=12, margin_top=12); card.append(info)
         summary = Gtk.ScrolledWindow(child=card, propagate_natural_height=True, max_content_height=300,
                                      hscrollbar_policy=Gtk.PolicyType.NEVER)
@@ -357,6 +361,8 @@ class Window(Adw.ApplicationWindow):
         if not self.dialog_open: self.dialog.present(self); self.dialog_open = True
         self.sel = (fp, ts); self.load_log()
         self.facts.set_visible(False); self.load_facts(fp, ts, d)
+        h = event_history(self.db, fp, d["message"])
+        self.history_text.set_text("\n".join(history_lines(h)) if h else ""); self.history.set_visible(bool(h))
         self.diag_steps = collector.diagnostic_steps(d, ts)
         self.diag.set_visible(bool(self.diag_steps)); self.diag_text.set_visible(False)
         self.diag_btn.set_label("Run check"); self.diag_btn.set_sensitive(True)

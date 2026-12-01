@@ -321,6 +321,47 @@ def event_detail(db, fp, ts):
                 boot_id=b[0] if b else boot, boot_start=b[1] if b else None, kernel=b[2] if b else None)
 
 
+def event_history(db, fp, message=None):
+    """What the database knows about how often an event kind shows up and when it started, or None if it has no rows.
+    Boots are compared by their order, so "earlier" means boots relmon recorded before the first one that logged it."""
+    rows = db.execute("SELECT ts, boot_id, message FROM events WHERE fingerprint=? ORDER BY ts", (fp,)).fetchall()
+    if not rows:
+        return None
+    h = dict(n=len(rows), days=len({date.fromtimestamp(t) for t, _, _ in rows}), first=rows[0][0], last=rows[-1][0],
+             exact=None if message is None else sum(1 for r in rows if r[2] == message))
+    boots = db.execute("SELECT boot_id, first_ts, kernel FROM boots ORDER BY first_ts").fetchall()
+    ids = [b[0] for b in boots]
+    at = next((ids.index(r[1]) for r in rows if r[1] in ids), None)
+    if at is not None:
+        seen = {r[1] for r in rows}
+        later = boots[at:]
+        h.update(earlier=at, since=len(later), seen_on=sum(1 for b in later if b[0] in seen), boot_ts=boots[at][1],
+                 kernel=boots[at][2], prev_kernel=boots[at - 1][2] if at else None)
+    return h
+
+
+def history_lines(h):
+    """Plain sentences for event_history(): how often, since when, and whether a kernel change came with it."""
+    day = lambda t: f"{datetime.fromtimestamp(t):%b} {datetime.fromtimestamp(t).day}"
+    plural = lambda n, w: f"{n} {w}" + ("" if n == 1 else "s")
+    out = [f"Seen once, on {day(h['first'])}." if h["n"] == 1 else
+           f"Seen {h['n']} times on {plural(h['days'], 'day')}, first {day(h['first'])}, latest {day(h['last'])}."]
+    if h["exact"] and h["exact"] < h["n"]:
+        out.append(f"This exact message: {plural(h['exact'], 'time')}; the rest differ in a number or name.")
+    if "since" not in h:
+        return out
+    if h["earlier"] == 0:
+        out.append("It is there from the oldest boot relmon has recorded, so it may be older than that.")
+        return out
+    first = f"It first showed up on the boot of {day(h['boot_ts'])}" + (f" (kernel {h['kernel']})" if h["kernel"] else "")
+    out.append(f"{first}. Before that, {plural(h['earlier'], 'recorded boot')} did not log it"
+               + (f", and the kernel changed from {h['prev_kernel']} to {h['kernel']} on that boot."
+                  if h["kernel"] and h["prev_kernel"] and h["kernel"] != h["prev_kernel"] else "."))
+    if h["since"] >= 3:
+        out.append(f"Since then it appeared on {'every one of the ' + str(h['since']) if h['seen_on'] == h['since'] else str(h['seen_on']) + ' of the ' + str(h['since'])} boots.")
+    return out
+
+
 def boot_label(d):
     """Short boot description from an event_detail() dict."""
     b = d["boot_id"]
