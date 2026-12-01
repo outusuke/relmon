@@ -425,15 +425,15 @@ def usb_last_seen(dev, runner):
 
 
 def usb_port_lines(dev, hub, root=USB_SYSFS, seen=None):
-    """What sysfs knows right now about one USB port, the hub it sits on and everything else plugged in."""
+    """What sysfs knows right now about one USB port. Only when the device there is unknown, the hub and everything else plugged in."""
     present = lambda name: os.path.isdir(os.path.join(root, name))
     if present(dev):
-        out = [f"Port {dev}: {usb_describe(dev, root)}"]
-    else:
-        out = [f"Port {dev}: nothing enumerated there now"]
-        out.append(f"Last identified there ({seen[0]}): {seen[1]}" if seen else
-                   "The kernel never identified a device there this boot: it fails before the device says what it is. "
-                   "Unplug devices one at a time and run the check again.")
+        return [f"Port {dev}: {usb_describe(dev, root)}"]
+    if seen:
+        return [f"Port {dev}: nothing enumerated there now", f"Last identified there ({seen[0]}): {seen[1]}"]
+    out = [f"Port {dev}: nothing enumerated there now",
+           "The kernel never identified a device there this boot: it fails before the device says what it is. "
+           "Unplug devices one at a time and run the check again."]
     if present(hub):
         out.append(f"Hub {hub}: {usb_describe(hub, root)}")
     try:

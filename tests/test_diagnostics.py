@@ -24,8 +24,9 @@ assert usb_port_lines("1-1.4", "1-1", root) == [
     "Port 1-1.4: nothing enumerated there now", NEVER, "Hub 1-1: Intel Corp. Rate Matching Hub [8087:0024], 480 Mb/s",
     "Other USB devices connected now:", "  1-1.1: HID zk [3537:2106], 12 Mb/s", "  1-1.1.3: unknown device [0000:0000]",
     "  1-2: unknown device [1111:2222]"]
-assert usb_port_lines("1-1.4", "1-1", root, seen=("2026-11-30 10:25", "Acme Stick [1234:abcd]"))[1] == "Last identified there (2026-11-30 10:25): Acme Stick [1234:abcd]"
-assert usb_port_lines("1-1.1", "1-1", root)[0] == "Port 1-1.1: HID zk [3537:2106], 12 Mb/s"
+assert usb_port_lines("1-1.4", "1-1", root, seen=("2026-11-30 10:25", "Acme Stick [1234:abcd]")) == [
+    "Port 1-1.4: nothing enumerated there now", "Last identified there (2026-11-30 10:25): Acme Stick [1234:abcd]"]
+assert usb_port_lines("1-1.1", "1-1", root) == ["Port 1-1.1: HID zk [3537:2106], 12 Mb/s"]
 assert usb_port_lines("1-1.4", "usb9", root)[2] == "Other USB devices connected now:"
 
 s = diagnostic_steps(ev("usb 1-1-port4: unable to enumerate USB device"), TS)
