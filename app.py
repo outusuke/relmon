@@ -118,12 +118,10 @@ class Window(Adw.ApplicationWindow):
         self.history.append(self.history_text)
         self.diag_steps = []
         self.diag_note = Gtk.Label(xalign=0, wrap=True, css_classes=["caption", "dim-label"])
-        self.diag_btn = Gtk.Button(label="Run check", halign=Gtk.Align.START)
-        self.diag_btn.connect("clicked", self.run_diag)
-        self.diag_text = Gtk.Label(xalign=0, wrap=True, selectable=True, visible=False, css_classes=["caption", "monospace"])
+        self.diag_text = Gtk.Label(xalign=0, wrap=True, selectable=True, css_classes=["caption", "monospace"])
         self.diag = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, visible=False)
         self.diag.append(Gtk.Label(label="Current state of this machine", xalign=0, css_classes=["caption-heading"]))
-        for w in (self.diag_note, self.diag_btn, self.diag_text): self.diag.append(w)
+        for w in (self.diag_note, self.diag_text): self.diag.append(w)
         self.warn_mark = None
         self.cur = None   # (detail dict, ts, journal lines or None) of the open event
         info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_start=12, margin_end=12, margin_top=12, margin_bottom=12)
@@ -364,9 +362,10 @@ class Window(Adw.ApplicationWindow):
         h = event_history(self.db, fp, d["message"])
         self.history_text.set_text("\n".join(history_lines(h)) if h else ""); self.history.set_visible(bool(h))
         self.diag_steps = collector.diagnostic_steps(d, ts)
-        self.diag.set_visible(bool(self.diag_steps)); self.diag_text.set_visible(False)
-        self.diag_btn.set_label("Run check"); self.diag_btn.set_sensitive(True)
+        self.diag.set_visible(bool(self.diag_steps))
         self.diag_note.set_text("Checks, read-only: " + ", ".join(st.title for st in self.diag_steps))
+        self.diag_text.set_text("Checking...")
+        if self.diag_steps: self.run_diag()
 
     def load_facts(self, fp, ts, d):
         def work():
@@ -377,9 +376,8 @@ class Window(Adw.ApplicationWindow):
         if not lines or not self.sel or self.sel[:2] != key: return
         self.facts_text.set_text("\n".join(lines)); self.facts.set_visible(True)
 
-    def run_diag(self, btn):
+    def run_diag(self):
         key, steps = self.sel[:2], self.diag_steps
-        btn.set_sensitive(False); btn.set_label("Checking...")
         def work():
             GLib.idle_add(self.show_diag, key, collector.run_diagnostics(steps))
         threading.Thread(target=work, daemon=True).start()
@@ -387,7 +385,6 @@ class Window(Adw.ApplicationWindow):
     def show_diag(self, key, text):
         if not self.sel or self.sel[:2] != key: return
         self.diag_text.set_text(text or "Nothing to show: the checks found nothing, or their commands are not installed.")
-        self.diag_text.set_visible(True); self.diag_btn.set_label("Run again"); self.diag_btn.set_sensitive(True)
 
     def set_log_colors(self):
         dark = Adw.StyleManager.get_default().get_dark()
