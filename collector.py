@@ -364,53 +364,115 @@ def systemd_facts(d, ts, run=subprocess.run):
     return out
 
 
-USB_RE = re.compile(r"\busb\b|\b[xeu]hci")
-NET_RE = re.compile(r"networkmanager|\b(wlp|enp|wlan|eth)\d|\bwifi\b|link is (up|down)|\bcarrier\b")
+USB_PORT_RES = (re.compile(r"\busb (\d+)-([\d.]+)-port(\d+)"), re.compile(r"\busb usb(\d+)-port(\d+)"),
+                re.compile(r"\busb (\d+)-([\d.]+)[: ]"))
+USB_FAIL_RE = re.compile(r"unable to enumerate|not accepting address|device descriptor read")
+DISK_RE = re.compile(r"\b(sd[a-z]+|vd[a-z]+|nvme\d+n\d+|mmcblk\d+)\b")
+NET_RE = re.compile(r"\b((?:wl|en|eth|wlan)[a-z0-9]*\d[a-z0-9]*)\b")
+USB_SYSFS = "/sys/bus/usb/devices"
 DIAG_LINES = 40
+Step = namedtuple("Step", "title run")   # run(runner) -> text block, "" when there is nothing to show
 
 
-def diagnostic_commands(d):
-    """Read-only commands that show the current state behind an event (an event_detail() dict), as argv lists.
-    Nothing from the journal reaches a shell: units are passed as a single argument and never start with a dash."""
-    msg, cat = d.get("message") or "", d.get("category")
-    low = msg.lower()
-    units = [u for u in UNIT_RE.findall(msg) + [d.get("unit") or ""] if u and not u.startswith("-") and u not in GENERIC_UNITS]
-    cmds = [["systemctl", "status", "--no-pager", "-n", "10", units[0]]] if units else []
-    if USB_RE.search(low):
-        cmds += [["lsusb", "-t"], ["lsusb"]]
-    if cat == "disk":
-        cmds += [["lsblk", "-o", "NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS"], ["df", "-h", "-x", "tmpfs", "-x", "devtmpfs"]]
-    if cat == "gpu":
-        cmds += [["lspci", "-nnk", "-d", f"::{c}"] for c in ("0300", "0302", "0380")]
-    if cat == "thermal":
-        cmds.append(["sensors"])
-    if cat == "oom":
-        cmds += [["free", "-h"], ["ps", "-eo", "pid,rss,comm", "--sort=-rss"]]
-    if NET_RE.search(low):
-        cmds += [["nmcli", "device", "status"], ["ip", "-br", "link"]]
-    if cat in ("hardware", "hang"):
-        cmds.append(["lspci", "-k"])
-    return cmds
+def usb_port(msg):
+    """(device path, hub path) of the USB port a kernel message names, e.g. 'usb 1-1-port4' -> ('1-1.4', '1-1'), else None."""
+    if m := USB_PORT_RES[0].search(msg):
+        return f"{m[1]}-{m[2]}.{m[3]}", f"{m[1]}-{m[2]}"
+    if m := USB_PORT_RES[1].search(msg):
+        return f"{m[1]}-{m[2]}", f"usb{m[1]}"
+    if m := USB_PORT_RES[2].search(msg):
+        return f"{m[1]}-{m[2]}", m[2].rpartition(".")[0] and f"{m[1]}-{m[2].rpartition('.')[0]}" or f"usb{m[1]}"
+    return None
 
 
-def run_diagnostics(cmds, run=subprocess.run):
-    """What the commands print right now, as one text. Commands that are not installed or print nothing are left out."""
-    out = []
-    for argv in cmds:
+def usb_port_lines(dev, hub, root=USB_SYSFS):
+    """What sysfs knows right now about one USB port and the hub it sits on."""
+    def attr(name, key):
         try:
-            r = run(argv, capture_output=True, text=True, timeout=10)
-            if argv[0] == "systemctl" and r.returncode == 4:   # not a system unit
-                argv = [argv[0], "--user", *argv[1:]]
-                r = run(argv, capture_output=True, text=True, timeout=10)
+            with open(os.path.join(root, name, key)) as f:
+                return f.read().strip()
+        except OSError:
+            return ""
+
+    def describe(name):
+        label = " ".join(x for x in (attr(name, "manufacturer"), attr(name, "product")) if x) or "unknown device"
+        speed = attr(name, "speed")
+        return f"{label} [{attr(name, 'idVendor')}:{attr(name, 'idProduct')}]" + (f", {speed} Mb/s" if speed else "")
+
+    out = [f"Port {dev}: " + (describe(dev) if os.path.isdir(os.path.join(root, dev)) else "nothing enumerated there now")]
+    if os.path.isdir(os.path.join(root, hub)):
+        out.append(f"Hub {hub}: {describe(hub)}")
+        kid = re.compile(f"{hub[3:]}-\\d+" if hub.startswith("usb") else re.escape(hub) + r"\.\d+")
+        try:
+            names = sorted(n for n in os.listdir(root) if kid.fullmatch(n) and n != dev)
+        except OSError:
+            names = []
+        out += [f"  also on this hub, {n}: {describe(n)}" for n in names]
+    return out
+
+
+def _block(head, text):
+    lines = text.rstrip().splitlines()
+    if not lines:
+        return ""
+    more = [f"... {len(lines) - DIAG_LINES} more lines"] if len(lines) > DIAG_LINES else []
+    return "\n".join([head] + lines[:DIAG_LINES] + more)
+
+
+def _command(argv, title=None):
+    def run(runner):
+        shown = argv
+        try:
+            r = runner(shown, capture_output=True, text=True, timeout=10)
+            if shown[0] == "systemctl" and r.returncode == 4:   # not a system unit
+                shown = [shown[0], "--user", *shown[1:]]
+                r = runner(shown, capture_output=True, text=True, timeout=10)
         except (OSError, subprocess.TimeoutExpired):
-            continue
-        lines = ANSI_RE.sub("", r.stdout or "").rstrip().splitlines()
-        if not lines:
-            continue
-        out += ["$ " + shlex.join(argv)] + lines[:DIAG_LINES]
-        out += [f"... {len(lines) - DIAG_LINES} more lines"] if len(lines) > DIAG_LINES else []
-        out.append("")
-    return "\n".join(out).strip()
+            return ""
+        return _block("$ " + shlex.join(shown), ANSI_RE.sub("", r.stdout or ""))
+    return Step(title or shlex.join(argv), run)
+
+
+def diagnostic_steps(d, ts):
+    """Read-only checks of the thing an event names (an event_detail() dict): the USB port, the unit, the disk or the
+    network interface, else a general overview for the category. Commands run without a shell, and a unit name that
+    starts with a dash is ignored, so nothing from the journal can pass for an option."""
+    msg, cat = d.get("message") or "", d.get("category")
+    low, raw = msg.lower(), d.get("raw") or {}
+    steps = []
+    units = [u for u in UNIT_RE.findall(msg) + [d.get("unit") or ""] if u and not u.startswith("-") and u not in GENERIC_UNITS]
+    if units:
+        u, f = units[0], lambda t: datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M:%S")
+        flag = ["--user-unit", u] if raw.get("_SYSTEMD_USER_UNIT") == u else ["-u", u]
+        steps.append(_command(["journalctl", "--no-pager", "-o", "short-iso", "--since", f(ts - 120), "--until", f(ts + 5),
+                               "-n", "30", *flag] + (["-b", d["boot_id"]] if d.get("boot_id") else []),
+                              f"journalctl -u {u} around the event"))
+        steps.append(_command(["systemctl", "status", "--no-pager", "-n", "0", u]))
+    if port := usb_port(low):
+        head = f"USB port {port[0]} (hub {port[1]})"
+        hint = ["Often a loose or damaged cable, a failing device or too little power on that port: try another port or cable."]
+        steps.append(Step(head, lambda runner, p=port: _block(
+            head, "\n".join(usb_port_lines(*p) + (hint if USB_FAIL_RE.search(low) else [])))))
+    if cat == "disk":
+        disk = DISK_RE.search(low)
+        steps.append(_command(["lsblk", "-o", "NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS"] + ([f"/dev/{disk[1]}"] if disk else [])))
+        steps.append(_command(["df", "-h", "-x", "tmpfs", "-x", "devtmpfs"]))
+    if cat == "gpu":
+        steps += [_command(["lspci", "-nnk", "-d", f"::{c}"]) for c in ("0300", "0302", "0380")]
+    if cat == "thermal":
+        steps.append(_command(["sensors"]))
+    if cat == "oom":
+        steps += [_command(["free", "-h"]), _command(["ps", "-eo", "pid,rss,comm", "--sort=-rss"])]
+    if net := NET_RE.search(low):
+        steps += [_command(["ip", "-br", "addr", "show", "dev", net[1]]), _command(["nmcli", "device", "status"])]
+    if cat in ("hardware", "hang"):
+        steps.append(_command(["lspci", "-k"]))
+    return steps
+
+
+def run_diagnostics(steps, runner=subprocess.run):
+    """The output of the steps right now, as one text. Steps that print nothing or whose command is missing are left out."""
+    return "\n\n".join(b for s in steps if (b := s.run(runner)))
 
 
 def related_terms(d):
