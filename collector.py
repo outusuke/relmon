@@ -374,6 +374,7 @@ USB_PORT_RES = (re.compile(r"\busb (\d+)-([\d.]+)-port(\d+)"), re.compile(r"\bus
 USB_FAIL_RE = re.compile(r"unable to enumerate|not accepting address|device descriptor read")
 DISK_RE = re.compile(r"\b(sd[a-z]+|vd[a-z]+|nvme\d+n\d+|mmcblk\d+)\b")
 NET_RE = re.compile(r"\b((?:wl|en|eth|wlan)[a-z0-9]*\d[a-z0-9]*)\b")
+PCI_RE = re.compile(r"\b((?:[0-9a-f]{4}:)?[0-9a-f]{2}:[0-9a-f]{2}\.\d)\b")
 USB_SYSFS = "/sys/bus/usb/devices"
 DIAG_LINES = 40
 Step = namedtuple("Step", "title run")   # run(runner) -> text block, "" when there is nothing to show
@@ -390,30 +391,105 @@ def usb_port(msg):
     return None
 
 
-def usb_port_lines(dev, hub, root=USB_SYSFS):
-    """What sysfs knows right now about one USB port and the hub it sits on."""
-    def attr(name, key):
+def usb_describe(name, root=USB_SYSFS):
+    def attr(key):
         try:
             with open(os.path.join(root, name, key)) as f:
                 return f.read().strip()
         except OSError:
             return ""
 
-    def describe(name):
-        label = " ".join(x for x in (attr(name, "manufacturer"), attr(name, "product")) if x) or "unknown device"
-        speed = attr(name, "speed")
-        return f"{label} [{attr(name, 'idVendor')}:{attr(name, 'idProduct')}]" + (f", {speed} Mb/s" if speed else "")
+    label = " ".join(x for x in (attr("manufacturer"), attr("product")) if x) or "unknown device"
+    speed = attr("speed")
+    return f"{label} [{attr('idVendor')}:{attr('idProduct')}]" + (f", {speed} Mb/s" if speed else "")
 
-    out = [f"Port {dev}: " + (describe(dev) if os.path.isdir(os.path.join(root, dev)) else "nothing enumerated there now")]
-    if os.path.isdir(os.path.join(root, hub)):
-        out.append(f"Hub {hub}: {describe(hub)}")
-        kid = re.compile(f"{hub[3:]}-\\d+" if hub.startswith("usb") else re.escape(hub) + r"\.\d+")
-        try:
-            names = sorted(n for n in os.listdir(root) if kid.fullmatch(n) and n != dev)
-        except OSError:
-            names = []
-        out += [f"  also on this hub, {n}: {describe(n)}" for n in names]
+
+def usb_last_seen(dev, runner):
+    """(when, name) of the device the kernel last identified on this port during this boot, else None."""
+    pat = rf"usb {re.escape(dev)}: (New USB device found|Product:|Manufacturer:)"
+    try:
+        r = runner(["journalctl", "-k", "--no-pager", "-o", "short-iso", "-g", pat, "-n", "30"],
+                   capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    when, ids, extra = "", "", {}
+    for line in (r.stdout or "").splitlines():
+        m = re.search(rf"usb {re.escape(dev)}: (?:New USB device found, idVendor=(\w+), idProduct=(\w+)|(Product|Manufacturer): (.*))", line)
+        if m and m[1]:
+            when, ids, extra = line[:16].replace("T", " "), f"{m[1]}:{m[2]}", {}
+        elif m and ids:
+            extra[m[3]] = m[4].strip()
+    if not ids:
+        return None
+    return when, f"{' '.join(extra[k] for k in ('Manufacturer', 'Product') if k in extra) or 'unknown device'} [{ids}]"
+
+
+def usb_port_lines(dev, hub, root=USB_SYSFS, seen=None):
+    """What sysfs knows right now about one USB port, the hub it sits on and everything else plugged in."""
+    present = lambda name: os.path.isdir(os.path.join(root, name))
+    if present(dev):
+        out = [f"Port {dev}: {usb_describe(dev, root)}"]
+    else:
+        out = [f"Port {dev}: nothing enumerated there now"]
+        out.append(f"Last identified there ({seen[0]}): {seen[1]}" if seen else
+                   "The kernel never identified a device there this boot: it fails before the device says what it is. "
+                   "Unplug devices one at a time and run the check again.")
+    if present(hub):
+        out.append(f"Hub {hub}: {usb_describe(hub, root)}")
+    try:
+        names = sorted(n for n in os.listdir(root) if re.fullmatch(r"\d+-\d+(\.\d+)*", n) and n not in (dev, hub))
+    except OSError:
+        names = []
+    if names:
+        out.append("Other USB devices connected now:")
+        out += [f"  {n}: {usb_describe(n, root)}" for n in names]
     return out
+
+
+def usb_owner(syspath, root=USB_SYSFS):
+    """Port of the USB device a /sys path hangs off, or None."""
+    ports = re.findall(r"/(\d+-\d+(?:\.\d+)*)(?=/)", os.path.realpath(syspath) + "/")
+    return ports[-1] if ports and os.path.isdir(os.path.join(root, ports[-1])) else None
+
+
+def _read(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def disk_lines(name, root="/sys/block", usb_root=USB_SYSFS):
+    """Which physical drive a disk name is: model, size and, for a USB disk, the port it is plugged into."""
+    base = os.path.join(root, name)
+    if not os.path.isdir(base):
+        return []
+    model = " ".join(x for x in (_read(f"{base}/device/vendor"), _read(f"{base}/device/model")) if x)
+    size = _read(f"{base}/size")
+    parts = [model] if model else []
+    if size.isdigit():
+        parts.append(f"{int(size) * 512 / 1e9:.1f} GB")
+    if _read(f"{base}/removable") == "1":
+        parts.append("removable")
+    if port := usb_owner(base, usb_root):
+        parts.append(f"on USB port {port} ({usb_describe(port, usb_root)})")
+    return [f"{name}: " + (", ".join(parts) or "no details in sysfs")]
+
+
+def net_lines(name, root="/sys/class/net", usb_root=USB_SYSFS):
+    """Which adapter an interface name is: link state, driver and where it is plugged in."""
+    base = os.path.join(root, name)
+    if not os.path.isdir(base):
+        return []
+    parts = [_read(f"{base}/operstate") or "unknown state"]
+    if os.path.exists(f"{base}/device/driver"):
+        parts.append("driver " + os.path.basename(os.path.realpath(f"{base}/device/driver")))
+    if port := usb_owner(base, usb_root):
+        parts.append(f"USB adapter {usb_describe(port, usb_root)} on port {port}")
+    elif os.path.exists(f"{base}/device"):
+        parts.append("at " + os.path.basename(os.path.realpath(f"{base}/device")))
+    return [f"{name}: " + ", ".join(parts)]
 
 
 def _block(head, text):
@@ -456,10 +532,12 @@ def diagnostic_steps(d, ts):
     if port := usb_port(low):
         head = f"USB port {port[0]} (hub {port[1]})"
         hint = ["Often a loose or damaged cable, a failing device or too little power on that port: try another port or cable."]
-        steps.append(Step(head, lambda runner, p=port: _block(
-            head, "\n".join(usb_port_lines(*p) + (hint if USB_FAIL_RE.search(low) else [])))))
+        steps.append(Step(head, lambda runner, p=port: _block(head, "\n".join(
+            usb_port_lines(*p, seen=usb_last_seen(p[0], runner)) + (hint if USB_FAIL_RE.search(low) else [])))))
     if cat == "disk":
         disk = DISK_RE.search(low)
+        if disk and (info := disk_lines(disk[1])):
+            steps.append(Step(f"Which drive is {disk[1]}", lambda runner, i=info, n=disk[1]: _block(f"Drive {n}", "\n".join(i))))
         steps.append(_command(["lsblk", "-o", "NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS"] + ([f"/dev/{disk[1]}"] if disk else [])))
         steps.append(_command(["df", "-h", "-x", "tmpfs", "-x", "devtmpfs"]))
     if cat == "gpu":
@@ -469,9 +547,12 @@ def diagnostic_steps(d, ts):
     if cat == "oom":
         steps += [_command(["free", "-h"]), _command(["ps", "-eo", "pid,rss,comm", "--sort=-rss"])]
     if net := NET_RE.search(low):
+        if info := net_lines(net[1]):
+            steps.append(Step(f"Which adapter is {net[1]}", lambda runner, i=info, n=net[1]: _block(f"Adapter {n}", "\n".join(i))))
         steps += [_command(["ip", "-br", "addr", "show", "dev", net[1]]), _command(["nmcli", "device", "status"])]
     if cat in ("hardware", "hang"):
-        steps.append(_command(["lspci", "-k"]))
+        pci = PCI_RE.search(low)
+        steps.append(_command(["lspci", "-nnk", "-s", pci[1]] if pci else ["lspci", "-k"]))
     return steps
 
 

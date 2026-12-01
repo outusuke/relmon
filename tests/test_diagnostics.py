@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import os, tempfile
 from types import SimpleNamespace as R
-from collector import diagnostic_steps, run_diagnostics, usb_port, usb_port_lines
+from collector import diagnostic_steps, run_diagnostics, usb_port, usb_port_lines, usb_last_seen, disk_lines, net_lines
 
 TS = 1700000000.0
 ev = lambda message, category="kernel", unit=None, **kw: dict(message=message, category=category, unit=unit, **kw)
-titles = lambda *a, **k: [s.title for s in diagnostic_steps(ev(*a, **k), TS)]
+titles = lambda *a, **k: [s.title for s in diagnostic_steps(ev(*a, **k), TS) if not s.title.startswith("Which ")]
 
 assert usb_port("usb 1-1-port4: unable to enumerate USB device") == ("1-1.4", "1-1")
 assert usb_port("usb 1-1.4: device not accepting address 24, error -32") == ("1-1.4", "1-1")
@@ -19,15 +19,30 @@ def dev(name, **attrs):
 dev("1-1", idVendor="8087", idProduct="0024", product="Rate Matching Hub", manufacturer="Intel Corp.", speed="480")
 dev("1-1.1", idVendor="3537", idProduct="2106", product="HID zk", speed="12")
 dev("1-1.2:1.0"); dev("1-1.1.3", idVendor="0000", idProduct="0000"); dev("1-2", idVendor="1111", idProduct="2222")
+NEVER = "The kernel never identified a device there this boot: it fails before the device says what it is. Unplug devices one at a time and run the check again."
 assert usb_port_lines("1-1.4", "1-1", root) == [
-    "Port 1-1.4: nothing enumerated there now", "Hub 1-1: Intel Corp. Rate Matching Hub [8087:0024], 480 Mb/s",
-    "  also on this hub, 1-1.1: HID zk [3537:2106], 12 Mb/s"]
+    "Port 1-1.4: nothing enumerated there now", NEVER, "Hub 1-1: Intel Corp. Rate Matching Hub [8087:0024], 480 Mb/s",
+    "Other USB devices connected now:", "  1-1.1: HID zk [3537:2106], 12 Mb/s", "  1-1.1.3: unknown device [0000:0000]",
+    "  1-2: unknown device [1111:2222]"]
+assert usb_port_lines("1-1.4", "1-1", root, seen=("2026-11-30 10:25", "Acme Stick [1234:abcd]"))[1] == "Last identified there (2026-11-30 10:25): Acme Stick [1234:abcd]"
 assert usb_port_lines("1-1.1", "1-1", root)[0] == "Port 1-1.1: HID zk [3537:2106], 12 Mb/s"
-assert usb_port_lines("1-1.4", "usb9", root) == ["Port 1-1.4: nothing enumerated there now"]
+assert usb_port_lines("1-1.4", "usb9", root)[2] == "Other USB devices connected now:"
 
 s = diagnostic_steps(ev("usb 1-1-port4: unable to enumerate USB device"), TS)
 assert [x.title for x in s] == ["USB port 1-1.4 (hub 1-1)"]
-assert s[0].run(None).endswith("try another port or cable.") and "nothing enumerated" in s[0].run(None)
+none = lambda argv, **kw: R(stdout="", returncode=1)
+assert s[0].run(none).endswith("try another port or cable.") and "nothing enumerated" in s[0].run(none)
+
+journal = "2026-11-30T10:25:01-0300 pc kernel: usb 1-1.4: New USB device found, idVendor=1234, idProduct=abcd, bcdDevice= 1.00\n" \
+          "2026-11-30T10:25:01-0300 pc kernel: usb 1-1.4: Product: Stick\n2026-11-30T10:25:01-0300 pc kernel: usb 1-1.4: Manufacturer: Acme\n" \
+          "2026-11-30T10:26:09-0300 pc kernel: usb 1-1.4: New USB device found, idVendor=1234, idProduct=abcd, bcdDevice= 1.00\n" \
+          "2026-11-30T10:26:09-0300 pc kernel: usb 1-1.4: Product: Stick\n2026-11-30T10:26:09-0300 pc kernel: usb 1-1.4: Manufacturer: Acme\n"
+seen_calls = []
+def jr(argv, **kw): seen_calls.append(argv); return R(stdout=journal, returncode=0)
+assert usb_last_seen("1-1.4", jr) == ("2026-11-30 10:26", "Acme Stick [1234:abcd]")
+assert seen_calls[0][:3] == ["journalctl", "-k", "--no-pager"] and r"1\.4" in seen_calls[0][seen_calls[0].index("-g") + 1]
+assert usb_last_seen("1-1.4", none) is None and usb_last_seen("1-1.4", lambda *a, **k: (_ for _ in ()).throw(OSError())) is None
+assert "Last identified there (2026-11-30 10:26): Acme Stick [1234:abcd]" in s[0].run(jr)
 
 t = titles("Failed to start foo.service - Foo.", "service", "init.scope")
 assert t == ["journalctl -u foo.service around the event", "systemctl status --no-pager -n 0 foo.service"]
@@ -49,6 +64,26 @@ assert [x[-1] for x in map(str.split, titles("gpu hang", "gpu"))] == ["::0300", 
 assert titles("oom", "oom")[0] == "free -h" and titles("package temperature", "thermal") == ["sensors"]
 assert titles("wlp0s26u1u2: link is down")[0] == "ip -br addr show dev wlp0s26u1u2"
 assert titles("enable the thing") == [] and titles("something harmless", "error") == []
+
+sysroot = tempfile.mkdtemp()
+def sysfile(path, text=""):
+    os.makedirs(os.path.dirname(path), exist_ok=True); open(path, "w").write(text + "\n")
+usbdev = os.path.join(sysroot, "devices/pci0000:00/0000:00:14.0/usb1/1-1/1-1.4")
+sysfile(os.path.join(usbdev, "idVendor"), "0bda"); sysfile(os.path.join(usbdev, "idProduct"), "8153"); sysfile(os.path.join(usbdev, "product"), "USB 10/100 LAN")
+os.makedirs(os.path.join(usbdev, "1-1.4:1.0/net/enx1")); os.makedirs(os.path.join(usbdev, "1-1.4:1.0/host6/target6/sdb"))
+os.makedirs(os.path.join(sysroot, "class/net")); os.makedirs(os.path.join(sysroot, "block"))
+os.symlink(os.path.join(usbdev, "1-1.4:1.0/net/enx1"), os.path.join(sysroot, "class/net/enx1"))
+os.symlink(os.path.join(usbdev, "1-1.4:1.0/host6/target6/sdb"), os.path.join(sysroot, "block/sdb"))
+sysfile(os.path.join(usbdev, "1-1.4:1.0/net/enx1/operstate"), "down")
+sysfile(os.path.join(usbdev, "1-1.4:1.0/host6/target6/sdb/size"), "31250000"); sysfile(os.path.join(usbdev, "1-1.4:1.0/host6/target6/sdb/removable"), "1")
+sysfile(os.path.join(usbdev, "1-1.4:1.0/host6/target6/sdb/device/vendor"), "SanDisk"); sysfile(os.path.join(usbdev, "1-1.4:1.0/host6/target6/sdb/device/model"), "Ultra")
+usbroot = os.path.join(sysroot, "usbdevs"); os.makedirs(usbroot); os.symlink(usbdev, os.path.join(usbroot, "1-1.4"))
+assert net_lines("enx1", os.path.join(sysroot, "class/net"), usbroot) == ["enx1: down, USB adapter USB 10/100 LAN [0bda:8153] on port 1-1.4"]
+assert disk_lines("sdb", os.path.join(sysroot, "block"), usbroot) == ["sdb: SanDisk Ultra, 16.0 GB, removable, on USB port 1-1.4 (USB 10/100 LAN [0bda:8153])"]
+assert disk_lines("sdz", os.path.join(sysroot, "block"), usbroot) == [] and net_lines("nope", os.path.join(sysroot, "class/net"), usbroot) == []
+
+assert titles("pcieport 0000:00:1c.0: AER: Corrected error received", "hardware") == ["lspci -nnk -s 0000:00:1c.0"]
+assert titles("something broke", "hardware") == ["lspci -k"]
 
 def fake(outputs):
     def run(argv, **kw):
