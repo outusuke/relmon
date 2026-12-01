@@ -127,7 +127,7 @@ class Window(Adw.ApplicationWindow):
         info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_start=12, margin_end=12, margin_top=12, margin_bottom=12)
         info.append(self.meta); info.append(self.history); info.append(self.facts); info.append(self.diag)
         card = Gtk.Box(css_classes=["card"], margin_start=12, margin_end=12, margin_top=12); card.append(info)
-        summary = Gtk.ScrolledWindow(child=card, propagate_natural_height=True, max_content_height=300,
+        summary = Gtk.ScrolledWindow(child=card, propagate_natural_height=True, max_content_height=180,
                                      hscrollbar_policy=Gtk.PolicyType.NEVER)
         self.f_err = Gtk.ToggleButton(label="Warnings and errors", tooltip_text="Hide info and debug lines")
         self.f_unit = Gtk.ToggleButton(label="Related lines", tooltip_text="Only lines that mention the event's service or process")
