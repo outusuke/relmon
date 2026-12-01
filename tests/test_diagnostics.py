@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import os, tempfile
 from types import SimpleNamespace as R
-from collector import diagnostic_steps, run_diagnostics, usb_port, usb_port_lines, usb_last_seen, disk_lines, net_lines
+from collector import diagnostic_steps, run_diagnostics, usb_port, usb_port_lines, usb_last_seen, disk_lines, net_lines, oom_lines
 
 TS = 1700000000.0
 ev = lambda message, category="kernel", unit=None, **kw: dict(message=message, category=category, unit=unit, **kw)
@@ -64,7 +64,18 @@ assert titles("I/O error", "disk")[0] == "lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPO
 assert len(titles("I/O error", "disk")) == 2 and len(titles("Buffer I/O error on dev sda", "disk")) == 1
 assert titles("wlp0s26u1u2: link is down")[1].startswith("nmcli -f GENERAL.STATE,GENERAL.REASON,GENERAL.CONNECTION device show wlp0s26u1u2")
 assert [x[-1] for x in map(str.split, titles("gpu hang", "gpu"))] == ["::0300", "::0302", "::0380"]
-assert titles("oom", "oom")[0] == "free -h" and titles("package temperature", "thermal") == ["sensors"]
+assert titles("package temperature", "thermal") == ["sensors"]
+k = "Out of memory: Killed process 4242 (firefox) total-vm:9437184kB, anon-rss:3145728kB, file-rss:122880kB, shmem-rss:0kB, UID:1000 pgtables:9000kB oom_score_adj:0"
+assert titles(k, "oom") == ["What was recorded about the kill"] and titles("invoked oom-killer: gfp_mask=0x1", "oom") == []
+assert oom_lines(k) == ["Killed: firefox (pid 4242)", "It held 3.0 GB of program memory, 120 MB of file-backed and 0 MB of shared memory.",
+                        "Address space it had reserved: 9.0 GB (mostly not in use)."]
+assert diagnostic_steps(ev(k, "oom"), TS)[0].run(None) == "\n".join(oom_lines(k))
+assert oom_lines("oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),cpuset=/,mems_allowed=0,global_oom,task_memcg=/user.slice,task=chrome,pid=77,uid=1000") == \
+    ["Killed: chrome (pid 77)", "Why: the whole machine ran out of memory."]
+assert oom_lines("oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),oom_memcg=/user.slice/a.scope,task_memcg=/user.slice/a.scope,task=x,pid=5,uid=0")[1] == \
+    "Why: a memory limit was hit on /user.slice/a.scope, the machine as a whole may have had memory left."
+assert oom_lines("Killed /user.slice/app.slice/foo.scope due to memory pressure for /user.slice/user-1000.slice being 63.12% > 50.00% for > 20s with reclaim activity") == \
+    ["Killed by systemd-oomd: /user.slice/app.slice/foo.scope", "Memory pressure on /user.slice/user-1000.slice was 63.12%, over its 50.00% limit for 20s."]
 assert titles("wlp0s26u1u2: link is down")[0] == "ip -br addr show dev wlp0s26u1u2"
 assert titles("enable the thing") == [] and titles("something harmless", "error") == []
 

@@ -492,6 +492,27 @@ def net_lines(name, root="/sys/class/net", usb_root=USB_SYSFS):
     return [f"{name}: " + ", ".join(parts)]
 
 
+def _kb(n):
+    n = int(n)
+    return f"{n / 1048576:.1f} GB" if n >= 1048576 else f"{n / 1024:.0f} MB"
+
+
+def oom_lines(msg):
+    """What an out-of-memory message says about the kill: who died, how much it held and what ran out."""
+    if m := re.search(r"Killed process (\d+) \(([^)]+)\) total-vm:(\d+)kB, anon-rss:(\d+)kB, file-rss:(\d+)kB, shmem-rss:(\d+)kB", msg):
+        return [f"Killed: {m[2]} (pid {m[1]})",
+                f"It held {_kb(m[4])} of program memory, {_kb(m[5])} of file-backed and {_kb(m[6])} of shared memory.",
+                f"Address space it had reserved: {_kb(m[3])} (mostly not in use)."]
+    if m := re.search(r"oom-kill:constraint=(\w+).*?task=([^,]+),pid=(\d+)", msg):
+        cg = re.search(r"oom_memcg=([^,\s]+)", msg)
+        what = "the whole machine ran out of memory" if m[1] == "CONSTRAINT_NONE" else \
+            f"a memory limit was hit{' on ' + cg[1] if cg else ''}, the machine as a whole may have had memory left"
+        return [f"Killed: {m[2]} (pid {m[3]})", f"Why: {what}."]
+    if m := re.search(r"Killed (\S+) due to memory pressure for (\S+) being ([\d.]+)% > ([\d.]+)% for > (\w+)", msg):
+        return [f"Killed by systemd-oomd: {m[1]}", f"Memory pressure on {m[2]} was {m[3]}%, over its {m[4]}% limit for {m[5]}."]
+    return []
+
+
 def _block(head, text):
     lines = text.rstrip().splitlines()
     if not lines:
@@ -545,8 +566,8 @@ def diagnostic_steps(d, ts):
         steps += [_command(["lspci", "-nnk", "-d", f"::{c}"]) for c in ("0300", "0302", "0380")]
     if cat == "thermal":
         steps.append(_command(["sensors"]))
-    if cat == "oom":
-        steps += [_command(["free", "-h"]), _command(["ps", "-eo", "pid,rss,comm", "--sort=-rss"])]
+    if cat == "oom" and (info := oom_lines(msg)):
+        steps.append(Step("What was recorded about the kill", lambda runner, i=info: "\n".join(i)))
     if net := NET_RE.search(low):
         if info := net_lines(net[1]):
             steps.append(Step(f"Which adapter is {net[1]}", lambda runner, i=info, n=net[1]: _block(f"Adapter {n}", "\n".join(i))))
