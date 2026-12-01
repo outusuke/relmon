@@ -539,7 +539,8 @@ def diagnostic_steps(d, ts):
         if disk and (info := disk_lines(disk[1])):
             steps.append(Step(f"Which drive is {disk[1]}", lambda runner, i=info, n=disk[1]: _block(f"Drive {n}", "\n".join(i))))
         steps.append(_command(["lsblk", "-o", "NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS"] + ([f"/dev/{disk[1]}"] if disk else [])))
-        steps.append(_command(["df", "-h", "-x", "tmpfs", "-x", "devtmpfs"]))
+        if not disk:
+            steps.append(_command(["df", "-h", "-x", "tmpfs", "-x", "devtmpfs"]))
     if cat == "gpu":
         steps += [_command(["lspci", "-nnk", "-d", f"::{c}"]) for c in ("0300", "0302", "0380")]
     if cat == "thermal":
@@ -549,7 +550,8 @@ def diagnostic_steps(d, ts):
     if net := NET_RE.search(low):
         if info := net_lines(net[1]):
             steps.append(Step(f"Which adapter is {net[1]}", lambda runner, i=info, n=net[1]: _block(f"Adapter {n}", "\n".join(i))))
-        steps += [_command(["ip", "-br", "addr", "show", "dev", net[1]]), _command(["nmcli", "device", "status"])]
+        steps += [_command(["ip", "-br", "addr", "show", "dev", net[1]]),
+                  _command(["nmcli", "-f", "GENERAL.STATE,GENERAL.REASON,GENERAL.CONNECTION", "device", "show", net[1]])]
     if cat in ("hardware", "hang"):
         pci = PCI_RE.search(low)
         steps.append(_command(["lspci", "-nnk", "-s", pci[1]] if pci else ["lspci", "-k"]))

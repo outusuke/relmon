@@ -61,6 +61,8 @@ assert "--user-unit" in calls[0] and "-u" not in calls[0]
 
 assert titles("Buffer I/O error on dev sda, logical block 5", "disk")[0] == "lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS /dev/sda"
 assert titles("I/O error", "disk")[0] == "lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS"
+assert len(titles("I/O error", "disk")) == 2 and len(titles("Buffer I/O error on dev sda", "disk")) == 1
+assert titles("wlp0s26u1u2: link is down")[1].startswith("nmcli -f GENERAL.STATE,GENERAL.REASON,GENERAL.CONNECTION device show wlp0s26u1u2")
 assert [x[-1] for x in map(str.split, titles("gpu hang", "gpu"))] == ["::0300", "::0302", "::0380"]
 assert titles("oom", "oom")[0] == "free -h" and titles("package temperature", "thermal") == ["sensors"]
 assert titles("wlp0s26u1u2: link is down")[0] == "ip -br addr show dev wlp0s26u1u2"
