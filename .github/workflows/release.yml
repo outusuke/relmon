@@ -1,0 +1,81 @@
+name: release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: New version, e.g. 2.1 (empty = release the version already in the code)
+        type: string
+        default: ""
+      publish:
+        description: Create the release instead of only building
+        type: boolean
+        default: true
+permissions:
+  contents: write
+env:
+  NFPM_VERSION: "2.41.3"
+jobs:
+  packages:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bump version
+        if: inputs.version != '' && github.ref_type == 'branch'
+        env:
+          NEW: ${{ inputs.version }}
+        run: |
+          echo "$NEW" | grep -Eq '^[0-9]+(\.[0-9]+)*$' || { echo "bad version: $NEW" >&2; exit 1; }
+          sed -i "s/^VERSION = \".*\"/VERSION = \"$NEW\"/" app.py
+          if git diff --quiet; then echo "already at $NEW"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Bump version to $NEW"
+          git push origin "HEAD:$GITHUB_REF_NAME"
+      - name: Version
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            code="${GITHUB_REF_NAME#v}"
+            echo "$code" | grep -Eq '^[0-9]+(\.[0-9]+)*$' || { echo "bad tag: $GITHUB_REF_NAME" >&2; exit 1; }
+            sed -i "s/^VERSION = \".*\"/VERSION = \"$code\"/" app.py
+          else
+            code=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' app.py)
+          fi
+          echo "VERSION=$code" >> "$GITHUB_ENV"
+          echo "TAG=v$code" >> "$GITHUB_ENV"
+      - name: Install nfpm
+        run: |
+          curl -sSfL "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz" | sudo tar -xz -C /usr/local/bin nfpm
+      - name: Build deb, rpm and Arch packages
+        run: |
+          mkdir dist
+          for fmt in deb rpm archlinux; do nfpm package -f packaging/nfpm.yaml -p "$fmt" -t dist; done
+          (cd dist && sha256sum * > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: dist/*
+      - name: Publish release
+        if: github.ref_type == 'tag' || inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --title "$TAG" --generate-notes --target "$(git rev-parse HEAD)"
+          fi
+      - name: Record the version on the default branch
+        if: github.ref_type == 'tag'
+        env:
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          git fetch origin "$BRANCH"
+          git checkout -f -B "$BRANCH" "origin/$BRANCH"
+          sed -i "s/^VERSION = \".*\"/VERSION = \"$VERSION\"/" app.py
+          if git diff --quiet; then echo "already at $VERSION"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Bump version to $VERSION"
+          git push origin "HEAD:$BRANCH"

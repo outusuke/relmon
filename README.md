@@ -23,7 +23,18 @@ Works on any systemd distribution. Nothing depends on a particular distro or pac
 - Desktop notifications for new panics and crashes (background timer)
 - Headless text/Markdown report, light and dark themes, keyboard and screen-reader support
 
+## Install
+Packages for Debian/Ubuntu, Fedora and Arch are attached to each [release](https://github.com/outusuke/relmon/releases). They need libadwaita 1.5 or newer (Ubuntu 24.04, Debian 13, Fedora 40).
+
+    sudo apt install ./relmon_*_all.deb
+    sudo dnf install ./relmon-*.noarch.rpm
+    sudo pacman -U ./relmon-*-any.pkg.tar.zst
+
+They add `relmon`, `relmon-collector` and the app-menu entry. If you enabled background collection or the menu entry from a source copy, run `relmon --uninstall` once, then `relmon --install timer`.
+
 ## Run
+From a source copy:
+
 Needs Python 3, PyGObject, GTK 4 and libadwaita (e.g. `python3-gi`, `gir1.2-adw-1`).
 Your user must be allowed to read the journal (group `systemd-journal`).
 

@@ -447,6 +447,7 @@ class Window(Adw.ApplicationWindow):
             row = Adw.SwitchRow(title=title, subtitle=desc); row.desc = desc
             row.connect("notify::active", self.on_setup, fn)
             setattr(self, attr, row); lb.append(row)
+        self.sw_menu.set_visible(not integration.PACKAGED)
         about = Adw.ActionRow(title="About Reliability Monitor", activatable=True)
         pop = Gtk.Popover(child=lb); pop.connect("show", self.sync_setup)
         about.connect("activated", lambda _: (pop.popdown(), self.show_about()))

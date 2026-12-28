@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Reliability Monitor
+Comment=Timeline of crashes, kernel errors and failed services
+Exec=/usr/bin/relmon
+Icon=utilities-system-monitor
+Terminal=false
+StartupNotify=true
+Categories=System;Monitor;GTK;
+Keywords=crash;reliability;journal;errors;

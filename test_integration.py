@@ -27,4 +27,14 @@ h2 = tempfile.mkdtemp(); I.set_menu_entry(True, h2, script="/x/app.py")
 assert not os.path.exists(I.app_dir(h2)) and "/x/app.py" in open(I._desktop_path(h2)).read()
 # never deletes the running copy
 assert I.install_app(home) == dest
+pkg = open(os.path.join(I.HERE, "packaging/nfpm.yaml")).read()
+assert all(f"{{src: {n}, dst: /usr/share/relmon/{n}," in pkg for n in I.FILES)
+# packaged: no copy, and an older user launcher is dropped
+h3 = tempfile.mkdtemp(); I.set_menu_entry(True, h3)
+I.PACKAGED = True
+assert I.set_background(True, h3, run=ok) is None
+assert os.path.join(I.HERE, "collector.py") in open(os.path.join(I._unit_dir(h3), f"{I.UNIT}.service")).read()
+assert I.set_menu_entry(True, h3) is None and I.menu_entry_enabled(h3)
+assert not os.path.exists(I._desktop_path(h3)) and os.path.isdir(I.app_dir(h3))
+assert I.set_background(False, h3, run=ok) is None and not os.path.exists(I.app_dir(h3))
 print("integration ok")

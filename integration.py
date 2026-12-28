@@ -6,6 +6,7 @@ import os, shutil, subprocess, sys
 UNIT = "relmon-collector"
 DESKTOP = "io.github.outusuke.RelMon.desktop"
 HERE = os.path.dirname(os.path.abspath(__file__))
+PACKAGED = HERE == "/usr/share/relmon"
 FILES = ("app.py", "collector.py", "core.py", "crashdb.py", "integration.py")   # what the installed copy needs
 
 TIMER = """[Unit]
@@ -44,6 +45,8 @@ def app_dir(home=None):
 def install_app(home=None):
     """Copy the app to app_dir() so the launcher and timer keep working if the download folder goes away.
     Returns the directory (HERE itself if we already run from there)."""
+    if PACKAGED:
+        return HERE   # a copy in the home folder would miss package updates
     dest = app_dir(home)
     if os.path.realpath(dest) == os.path.realpath(HERE):
         return dest
@@ -61,7 +64,7 @@ def _unit_dir(home):
 def _cleanup(home):
     """Remove the installed copy once neither the launcher nor the timer uses it."""
     dest = app_dir(home)
-    if (menu_entry_enabled(home) or os.path.exists(os.path.join(_unit_dir(home), f"{UNIT}.timer"))
+    if (os.path.exists(_desktop_path(home)) or os.path.exists(os.path.join(_unit_dir(home), f"{UNIT}.timer"))
             or os.path.realpath(dest) == os.path.realpath(HERE)):
         return
     shutil.rmtree(dest, ignore_errors=True)
@@ -114,12 +117,14 @@ def _desktop_path(home):
 
 
 def menu_entry_enabled(home=None):
-    return os.path.exists(_desktop_path(home))
+    return PACKAGED or os.path.exists(_desktop_path(home))
 
 
 def set_menu_entry(on, home=None, py=None, script=None):
     """Create/remove the app-menu launcher. Returns None on success, else an error message."""
     p = _desktop_path(home)
+    if PACKAGED:
+        on = False   # a user launcher would shadow the packaged one
     try:
         if on:
             os.makedirs(os.path.dirname(p), exist_ok=True)
