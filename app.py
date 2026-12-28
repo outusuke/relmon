@@ -13,7 +13,7 @@ from core import (connect, daily_scores, score_inputs, mute, unmute, muted_rows,
                   score_rgb, step_index, chart_summary, category_counts, chart_header, usual_events, USUAL_DAYS, explain_text,
                   event_history, history_lines)
 
-VERSION = "0.1.0"
+VERSION = "1.0"
 REPO = "https://github.com/outusuke/relmon"
 
 # sidebar sections: event filters, read-only insights, and the mute list
