@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Reads journal errors + coredumps into SQLite. Run: python collector.py [--follow]"""
-import argparse, errno, fcntl, hashlib, json, os, platform, re, shlex, signal, subprocess, sys, threading, time
+import argparse, base64, errno, fcntl, hashlib, json, os, platform, re, shlex, signal, socket, subprocess, sys, threading, time
 from collections import namedtuple
 from datetime import datetime
 import crashdb, integration
@@ -918,31 +918,70 @@ def prune_old(db):
 DESKTOP_ID = integration.DESKTOP.removesuffix(".desktop")   # lets the shell open the app when the popup is clicked
 
 
-def send_desktop(summary, body, run=subprocess.run):
-    """Desktop notification over D-Bus with busctl (ships with systemd). True if it was delivered."""
+def send_desktop(summary, body, alert=None, run=subprocess.run):
+    """Start popup() in its own unit so it outlives this run. True once the notification is up."""
+    payload = base64.urlsafe_b64encode(json.dumps([summary, body, alert]).encode()).decode()   # no $ for systemd to expand
     try:
-        r = run(["busctl", "--user", "call", "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
-                 "org.freedesktop.Notifications", "Notify", "susssasa{sv}i", "Reliability Monitor", "0",
-                 "dialog-warning", summary, body, "2", "default", "Open", "1", "desktop-entry", "s", DESKTOP_ID, "--", "-1"], capture_output=True, text=True, timeout=10)
+        r = run(["systemd-run", "--user", "--quiet", "--collect", "--service-type=notify", "--", sys.executable,
+                 os.path.join(integration.HERE, "collector.py"), "--popup", payload], capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         return False
     return r.returncode == 0
 
 
+def _ready():
+    addr = os.environ.pop("NOTIFY_SOCKET", "")   # popped so the app doesn't inherit it
+    if addr:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+            sock.sendto(b"READY=1", "\0" + addr[1:] if addr.startswith("@") else addr)
+
+
+def popup(payload):
+    """Show the notification and wait, because only its sender hears the click."""
+    from gi.repository import Gio, GLib
+    summary, body, alert = json.loads(base64.urlsafe_b64decode(payload))
+    name = "org.freedesktop.Notifications"
+    path = "/org/freedesktop/Notifications"
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    loop = GLib.MainLoop()
+    nid, token, clicked = None, None, False
+
+    def on_signal(_bus, _sender, _path, _iface, event, params):
+        nonlocal token, clicked
+        ident, value = params.unpack()
+        if ident != nid:
+            return
+        if event == "ActivationToken":
+            token = value
+            return
+        clicked = event == "ActionInvoked"
+        loop.quit()
+
+    bus.signal_subscribe(name, name, None, path, None, Gio.DBusSignalFlags.NONE, on_signal)
+    args = ("Reliability Monitor", 0, "dialog-warning", summary, body, ["default", "Open"],
+            {"desktop-entry": GLib.Variant("s", DESKTOP_ID)}, -1)
+    nid = bus.call_sync(name, path, name, "Notify", GLib.Variant("(susssasa{sv}i)", args), GLib.VariantType("(u)"),
+                        Gio.DBusCallFlags.NONE, 10000, None).unpack()[0]
+    _ready()
+    GLib.timeout_add_seconds(86400, loop.quit)
+    loop.run()
+    if clicked:
+        if token:
+            os.environ["XDG_ACTIVATION_TOKEN"] = token   # lets Wayland focus the window
+        argv = [sys.executable, os.path.join(integration.HERE, "app.py")]
+        if alert:
+            argv += ["--alert", alert[0], str(alert[1])]
+        os.execv(sys.executable, argv)
+    return 0
+
+
 def notify_new(db, send=None):
-    """Announce new panics/crashes through send(summary, body). send=None only moves the marker
+    """Announce new panics/crashes through send(summary, body, alert). send=None only moves the marker
     (the app window collects too, and you are already looking at it)."""
     prev = db.execute("SELECT v FROM meta WHERE k='notified'").fetchone()
     msg = new_alerts(db)
-    if not (msg and send):
-        return
-    if send(*msg) is False:
-        if prev:
-            db.execute("INSERT OR REPLACE INTO meta VALUES('notified',?)", prev); db.commit()   # not delivered: retry next pass
-        return
-    top = newest_alert(db, prev[0] if prev else 0)
-    if top:
-        db.execute("INSERT OR REPLACE INTO meta VALUES('alert',?)", (f"{top[0]} {top[1]!r}",)); db.commit()
+    if msg and send and send(*msg, newest_alert(db, prev[0])) is False:
+        db.execute("INSERT OR REPLACE INTO meta VALUES('notified',?)", prev); db.commit()   # not delivered: retry next pass
 
 
 def run_once(db, lock_path=LOCK_PATH, notify=False):
@@ -995,6 +1034,7 @@ def _seconds(s):
 
 def make_parser():
     ap = argparse.ArgumentParser(description="Collect journal errors, coredumps and failed units into the relmon database.")
+    ap.add_argument("--popup", help=argparse.SUPPRESS)
     ap.add_argument("--follow", action="store_true", help="keep collecting until interrupted")
     ap.add_argument("--interval", type=_seconds, default=60, metavar="SEC", help="seconds between passes with --follow (default 60)")
     ap.add_argument("--debug", action="store_true", help="print journal, boot and category diagnostics after collecting")
@@ -1076,6 +1116,8 @@ def _pass(db):
 
 def main(argv=None):
     args = make_parser().parse_args(argv)
+    if args.popup:
+        return popup(args.popup)
     if args.report:
         print(report(connect(), args.days, md=args.md), end="")
         return 0

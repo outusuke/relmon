@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-import os, subprocess, tempfile, time
+import base64, json, os, subprocess, tempfile, time
 from types import SimpleNamespace as NS
 import collector
 from core import *
@@ -28,31 +28,22 @@ add("crash", "ancient", "ancient crashed", now - 3 * 86400)
 add("crash", "quiet", "quiet crashed"); mute(db, fingerprint("quiet", "quiet crashed"), "quiet", "quiet crashed")
 s, b = new_alerts(db)
 assert s == "3 new reliability problems" and "gimp: gimp crashed (signal 6) x3" in b and "ancient" not in b and "quiet" not in b, (s, b)
-# notify_new: send=None only moves the marker, a sender gets (summary, body)
+# notify_new: send=None only moves the marker, a sender gets (summary, body, alert)
 add("crash", "a", "a crashed"); collector.notify_new(db, None)
 assert new_alerts(db) is None
-got = []; add("crash", "b", "b crashed"); collector.notify_new(db, lambda *m: got.append(m))
-assert got == [("1 new reliability problem", "b: b crashed")]
+got = []; t = now - 3; add("crash", "b", "b crashed", t); collector.notify_new(db, lambda *m: got.append(m))
+assert got == [("1 new reliability problem", "b: b crashed", (fingerprint("b", "b crashed"), t))]
 # a failed send keeps the alert for the next pass
 add("crash", "c", "c crashed"); collector.notify_new(db, lambda *m: False)
 got = []; collector.notify_new(db, lambda *m: got.append(m))
-assert got == [("1 new reliability problem", "c: c crashed")]
-# a delivered alert is remembered once for the click; a failed send leaves nothing, stale ones are dropped
-db.execute("DELETE FROM meta WHERE k='alert'"); db.commit()
-t = now - 3; add("crash", "d", "d crashed", t); collector.notify_new(db, lambda *m: True)
-assert pop_alert(db) == (fingerprint("d", "d crashed"), t) and pop_alert(db) is None
-add("crash", "e", "e crashed"); collector.notify_new(db, lambda *m: False)
-assert pop_alert(db) is None
-add("crash", "f", "f crashed"); collector.notify_new(db, lambda *m: True)
-assert pop_alert(db, now + 2 * 86400) is None
-# send_desktop: busctl argv, success/failure/missing
+assert got[0][:2] == ("1 new reliability problem", "c: c crashed")
+# send_desktop: systemd-run argv, success/failure/missing
 seen = []
 def ok(cmd, **kw): seen.append(cmd); return NS(returncode=0)
-assert collector.send_desktop("S", "B", ok) is True
-assert seen[0][:2] == ["busctl", "--user"] and "susssasa{sv}i" in seen[0]
-assert seen[0][seen[0].index("S"):] == ["S", "B", "2", "default", "Open", "1", "desktop-entry", "s",
-                                        "io.github.outusuke.RelMon", "--", "-1"]   # busctl takes a bare -1 for an option
-assert collector.send_desktop("S", "B", lambda c, **k: NS(returncode=1)) is False
-def missing(c, **k): raise FileNotFoundError("busctl")
-assert collector.send_desktop("S", "B", missing) is False
+assert collector.send_desktop("S", "$B", ("fp", 1.5), ok) is True
+assert seen[0][:2] == ["systemd-run", "--user"] and "--service-type=notify" in seen[0]
+assert json.loads(base64.urlsafe_b64decode(seen[0][-1])) == ["S", "$B", ["fp", 1.5]] and "$" not in seen[0][-1]
+assert collector.send_desktop("S", "B", run=lambda c, **k: NS(returncode=1)) is False
+def missing(c, **k): raise FileNotFoundError("systemd-run")
+assert collector.send_desktop("S", "B", run=missing) is False
 print("alerts ok")

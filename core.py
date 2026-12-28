@@ -180,16 +180,6 @@ def newest_alert(db, after, now=None):
                       (int(after), (now or time.time()) - 86400)).fetchone()
 
 
-def pop_alert(db, now=None):
-    """(fingerprint, ts) of the problem the last notification announced, once; None if there is none or it is stale."""
-    r = db.execute("SELECT v FROM meta WHERE k='alert'").fetchone()
-    db.execute("DELETE FROM meta WHERE k='alert'"); db.commit()
-    if not r:
-        return None
-    fp, ts = r[0].split()
-    return (fp, float(ts)) if float(ts) > (now or time.time()) - 86400 else None
-
-
 def app_trends(db, days=30, now=None):
     """Crashes per app over the last `days` days vs the `days` before: [dict(source, n, prev, delta)], worst first.
     Only apps that crashed in the recent window. prev/delta are None when the history is shorter than `days`

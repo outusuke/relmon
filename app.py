@@ -7,11 +7,11 @@ import gi, threading
 import collector, integration
 gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1"); gi.require_version("PangoCairo", "1.0")
 from datetime import date, datetime
-from gi.repository import Adw, Gtk, GLib, Gdk, PangoCairo
+from gi.repository import Adw, Gtk, Gio, GLib, Gdk, PangoCairo
 from core import (connect, daily_scores, score_inputs, mute, unmute, muted_rows, event_detail, event_markdown,
                   boot_label, bar_index, label_step, day_label, score_tooltip, kernel_report, kernel_boots, list_events, PAGE, app_trends, trend_line,
                   score_rgb, step_index, chart_summary, category_counts, chart_header, usual_events, USUAL_DAYS, explain_text,
-                  pop_alert, event_history, history_lines)
+                  event_history, history_lines)
 
 VERSION = "0.1.0"
 REPO = "https://github.com/outusuke/relmon"
@@ -178,11 +178,6 @@ class Window(Adw.ApplicationWindow):
         side.select_row(side.get_row_at_index(0))
         self.refresh()
         GLib.timeout_add_seconds(60, self.tick)
-
-    def open_alert(self):
-        """Show the problem a clicked notification announced."""
-        alert = pop_alert(self.db)
-        if alert: self.show_detail(*alert)
 
     def tick(self):
         """Redraw when the date rolls over while the window stays open."""
@@ -561,12 +556,15 @@ class Window(Adw.ApplicationWindow):
 
 class App(Adw.Application):
     def __init__(self):
-        super().__init__(application_id="io.github.outusuke.RelMon")
-        self.connect("activate", self.on_activate)
+        super().__init__(application_id="io.github.outusuke.RelMon", flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
+        self.connect("command-line", self.on_command_line)
 
-    def on_activate(self, _):
+    def on_command_line(self, _, cmd):
+        args = cmd.get_arguments()[1:]
         win = self.props.active_window or Window(self)
-        win.present(); win.open_alert()
+        win.present()
+        if args[:1] == ["--alert"]: win.show_detail(args[1], float(args[2]))
+        return 0
 
 
 if __name__ == "__main__":
